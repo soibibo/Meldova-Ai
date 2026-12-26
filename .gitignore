@@ -32,5 +32,7 @@ Thumbs.db
 # local agent/session settings (per-machine; may contain tokens - never commit)
 .claude/
 
-# vendored runtime archive (re-downloaded by `pnpm fetch:node`)
+# vendored Node runtime (re-created by `pnpm fetch:node`, checksum-verified).
+# The archive and the extracted binary are build inputs, not source.
 apps/desktop/src-tauri/vendor/*.zip
+apps/desktop/src-tauri/vendor/node/
