@@ -302,6 +302,9 @@ impl SidecarHandle {
         let config = &self.inner.config;
         let mut command = Command::new(&config.program);
         command
+            // node:sqlite is still flagged experimental; the warning would be the
+            // first line on stderr, which must carry only our JSON log records.
+            .arg("--disable-warning=ExperimentalWarning")
             .args(&config.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

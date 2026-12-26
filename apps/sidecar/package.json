@@ -10,7 +10,7 @@
     "build:bundle": "node scripts/build.mjs --bundle",
     "fetch:node": "node scripts/fetch-node.mjs",
     "dev": "node scripts/build.mjs --watch",
-    "start": "node dist/main.js",
+    "start": "node --disable-warning=ExperimentalWarning dist/main.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

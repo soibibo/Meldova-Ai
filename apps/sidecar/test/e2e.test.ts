@@ -24,7 +24,9 @@ class Client {
   #buffer = '';
 
   constructor(dbPath: string) {
-    this.child = spawn(process.execPath, [entry], {
+    // Same flags the shell uses: the Node experimental warning for node:sqlite
+    // would otherwise put a non-JSON line on stderr ahead of our own logs.
+    this.child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, MELDOVA_LOG_LEVEL: 'debug' },
       windowsHide: true,
@@ -204,10 +206,25 @@ describe.skipIf(!exists)('sidecar process over stdio', () => {
     await client.handshake();
     await new Promise((r) => setTimeout(r, 100));
     expect(client.stderr.length).toBeGreaterThan(0);
-    for (const line of client.stderr.trim().split('\n')) {
-      const record = JSON.parse(line);
+
+    const lines = client.stderr
+      .trim()
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    // Our own records are JSON. Anything Node itself prints (a runtime warning)
+    // is allowed through as long as it is not mistaken for a log record - but
+    // it must not appear at all now that warnings are disabled.
+    const foreign = lines.filter((line) => !line.startsWith('{'));
+    expect(foreign).toEqual([]);
+
+    const records = lines.map((line) => JSON.parse(line));
+    expect(records.length).toBeGreaterThan(0);
+    for (const record of records) {
       expect(record).toHaveProperty('level');
       expect(record).toHaveProperty('msg');
+      expect(record).toHaveProperty('t');
     }
     // Stdout carries protocol frames only, never log lines.
     expect(client.frames.every((f) => f.jsonrpc === '2.0')).toBe(true);
