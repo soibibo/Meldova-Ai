@@ -3,7 +3,8 @@
   "compilerOptions": {
     "lib": ["ES2023"],
     "types": ["node"],
-    "rootDir": ".",
+    // No rootDir: the program includes ../../packages/shared sources, which sit
+    // outside this package. This config typechecks only and never emits.
     "paths": {
       "@meldova/shared": ["../../packages/shared/src/index.ts"]
     }
