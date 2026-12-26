@@ -13,7 +13,7 @@ pub mod paths;
 pub mod platform;
 pub mod sidecar;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use tauri::Manager;

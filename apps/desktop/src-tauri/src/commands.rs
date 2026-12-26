@@ -67,7 +67,7 @@ pub struct SecretStatus {
 }
 
 #[tauri::command]
-pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
+pub fn app_info(_app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     let entry = crate::paths::locate_sidecar_entry(state.resource_dir.as_deref()).ok();
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),

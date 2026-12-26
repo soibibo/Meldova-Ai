@@ -149,8 +149,7 @@ impl Running {
                 queue
                     .iter()
                     .position(|frame| frame.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                    .map(|index| queue.remove(index))
-                    .flatten()
+                    .and_then(|index| queue.remove(index))
             };
             if let Some(frame) = found {
                 return match frame.get("error") {
