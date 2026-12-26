@@ -8,8 +8,6 @@
 //! On other platforms this compiles to a no-op that only remembers the pid, so
 //! the Mac port can replace it without touching the supervisor.
 
-use crate::error::{AppError, AppResult};
-
 #[cfg(windows)]
 mod backend {
     use std::ffi::c_void;
