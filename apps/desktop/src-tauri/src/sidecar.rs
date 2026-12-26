@@ -71,7 +71,10 @@ enum Event {
 
 impl Running {
     fn next_id(&self) -> String {
-        format!("shell-{}", self.request_id.fetch_add(1, Ordering::SeqCst) + 1)
+        format!(
+            "shell-{}",
+            self.request_id.fetch_add(1, Ordering::SeqCst) + 1
+        )
     }
 
     fn write_frame(&self, frame: &Value) -> AppResult<()> {
@@ -89,7 +92,9 @@ impl Running {
 
     fn pump(&self) {
         let batch: Vec<Event> = {
-            let Ok(events) = self.events.lock() else { return };
+            let Ok(events) = self.events.lock() else {
+                return;
+            };
             let mut collected = Vec::new();
             while let Ok(event) = events.try_recv() {
                 collected.push(event);
@@ -131,7 +136,9 @@ impl Running {
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> AppResult<Value> {
         self.pump();
         let id = self.next_id();
-        self.write_frame(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        self.write_frame(
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        )?;
 
         let deadline = Instant::now() + timeout;
         loop {
@@ -149,7 +156,10 @@ impl Running {
                 return match frame.get("error") {
                     Some(error) => Err(AppError::SidecarProtocol(format!(
                         "{} ({})",
-                        error.get("message").and_then(Value::as_str).unwrap_or("sidecar error"),
+                        error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("sidecar error"),
                         error.get("code").and_then(Value::as_i64).unwrap_or(0)
                     ))),
                     None => Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
@@ -247,11 +257,25 @@ pub struct SidecarHandle {
 
 impl SidecarHandle {
     pub fn new(config: SupervisorConfig) -> Self {
-        Self { inner: Arc::new(Inner { config, state: Mutex::new(SidecarState::Starting), running: Mutex::new(None), ready: Mutex::new(None), last_exit: Mutex::new(None), error: Mutex::new(None), restarts: Mutex::new(0) }) }
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                state: Mutex::new(SidecarState::Starting),
+                running: Mutex::new(None),
+                ready: Mutex::new(None),
+                last_exit: Mutex::new(None),
+                error: Mutex::new(None),
+                restarts: Mutex::new(0),
+            }),
+        }
     }
 
     pub fn state(&self) -> SidecarState {
-        self.inner.state.lock().map(|s| s.clone()).unwrap_or(SidecarState::Offline)
+        self.inner
+            .state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or(SidecarState::Offline)
     }
 
     pub fn ready_info(&self) -> Option<Value> {
@@ -357,31 +381,44 @@ impl SidecarHandle {
         if let Some(stdout) = child.stdout.take() {
             let tx = tx.clone();
             let log = tracing::dispatcher::get_default(|d| d.clone());
-            threads.push(std::thread::Builder::new().name("sidecar-stdout".into()).spawn(move || {
-                let _guard = tracing::dispatcher::set_default(&log);
-                let reader = BufReader::new(stdout);
-                for line in reader.split(b'\n') {
-                    match line {
-                        Ok(bytes) => {
-                            if tx.send(Event::Line(String::from_utf8_lossy(&bytes).into_owned())).is_err() {
-                                break;
+            threads.push(
+                std::thread::Builder::new()
+                    .name("sidecar-stdout".into())
+                    .spawn(move || {
+                        let _guard = tracing::dispatcher::set_default(&log);
+                        let reader = BufReader::new(stdout);
+                        for line in reader.split(b'\n') {
+                            match line {
+                                Ok(bytes) => {
+                                    if tx
+                                        .send(Event::Line(
+                                            String::from_utf8_lossy(&bytes).into_owned(),
+                                        ))
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
                             }
                         }
-                        Err(_) => break,
-                    }
-                }
-                let _ = tx.send(Event::Eof);
-            })?);
+                        let _ = tx.send(Event::Eof);
+                    })?,
+            );
         }
 
         if let Some(stderr) = child.stderr.take() {
-            threads.push(std::thread::Builder::new().name("sidecar-stderr".into()).spawn(move || {
-                // The sidecar emits one JSON log record per line on stderr.
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    tracing::info!(target: "sidecar", "{}", line);
-                }
-            })?);
+            threads.push(
+                std::thread::Builder::new()
+                    .name("sidecar-stderr".into())
+                    .spawn(move || {
+                        // The sidecar emits one JSON log record per line on stderr.
+                        let reader = BufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            tracing::info!(target: "sidecar", "{}", line);
+                        }
+                    })?,
+            );
         }
 
         let running = Running {
@@ -461,7 +498,11 @@ impl SidecarHandle {
         if let Some(running) = guard.take() {
             running.stop();
             if let Ok(mut exit) = self.inner.last_exit.lock() {
-                *exit = Some(LastExit { code: None, reason: reason.to_string(), at: now_iso() });
+                *exit = Some(LastExit {
+                    code: None,
+                    reason: reason.to_string(),
+                    at: now_iso(),
+                });
             }
         }
         self.set_state(SidecarState::Stopped);
@@ -482,7 +523,11 @@ impl SidecarHandle {
                 // the restart.
                 running.kill();
                 if let Ok(mut exit) = self.inner.last_exit.lock() {
-                    *exit = Some(LastExit { code: None, reason: reason.to_string(), at: now_iso() });
+                    *exit = Some(LastExit {
+                        code: None,
+                        reason: reason.to_string(),
+                        at: now_iso(),
+                    });
                 }
             }
             if let Ok(mut slot) = self.inner.restarts.lock() {
@@ -496,7 +541,9 @@ impl SidecarHandle {
     /// Returns true when a restart was attempted.
     pub fn ensure_running(&self) -> bool {
         let died = {
-            let Ok(guard) = self.inner.running.lock() else { return false };
+            let Ok(guard) = self.inner.running.lock() else {
+                return false;
+            };
             match guard.as_ref() {
                 Some(running) => running.exited(),
                 None => false,
@@ -507,7 +554,9 @@ impl SidecarHandle {
         }
 
         let uptime = {
-            let Ok(guard) = self.inner.running.lock() else { return false };
+            let Ok(guard) = self.inner.running.lock() else {
+                return false;
+            };
             guard.as_ref().map(Running::uptime)
         };
         // A sidecar that ran a while is counted as a new incident, so a stable
@@ -519,7 +568,9 @@ impl SidecarHandle {
         }
         if self.restarts() > MAX_CRASH_RESTARTS {
             self.set_state(SidecarState::Offline);
-            self.set_error(Some("The sidecar keeps crashing; restart it from Settings.".into()));
+            self.set_error(Some(
+                "The sidecar keeps crashing; restart it from Settings.".into(),
+            ));
             return false;
         }
 
@@ -620,14 +671,22 @@ mod tests {
         handle.start().expect("sidecar starts");
         assert!(matches!(handle.state(), SidecarState::Ready));
         let ready = handle.ready_info().expect("ready params");
-        assert_eq!(ready.get("protocolVersion").and_then(Value::as_i64), Some(1));
+        assert_eq!(
+            ready.get("protocolVersion").and_then(Value::as_i64),
+            Some(1)
+        );
 
         let handshake = handle
             .handshake(&db.display().to_string(), &dir.path().display().to_string())
             .expect("handshake");
-        assert_eq!(handshake.get("protocolVersion").and_then(Value::as_i64), Some(1));
+        assert_eq!(
+            handshake.get("protocolVersion").and_then(Value::as_i64),
+            Some(1)
+        );
 
-        let pong = handle.call("sidecar.ping", json!({}), DEFAULT_TIMEOUT).expect("ping");
+        let pong = handle
+            .call("sidecar.ping", json!({}), DEFAULT_TIMEOUT)
+            .expect("ping");
         assert_eq!(pong.get("pong").and_then(Value::as_bool), Some(true));
 
         // Kill out from under the supervisor: the watchdog must bring it back.
@@ -644,7 +703,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(handle.restarts() >= 1, "restart was not attempted");
-        assert!(matches!(handle.state(), SidecarState::Ready), "state not ready after restart");
+        assert!(
+            matches!(handle.state(), SidecarState::Ready),
+            "state not ready after restart"
+        );
 
         let new_pid = {
             let guard = handle.inner.running.lock().unwrap();
@@ -660,7 +722,9 @@ mod tests {
     #[cfg(windows)]
     fn kill_pid(pid: u32) {
         use std::process::Command;
-        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output();
     }
 
     #[cfg(not(windows))]
@@ -682,12 +746,20 @@ mod tests {
 
     #[cfg(not(windows))]
     fn process_alive(pid: u32) -> bool {
-        Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false)
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
 
     #[test]
     fn call_fails_cleanly_when_nothing_is_running() {
-        let handle = SidecarHandle::new(SupervisorConfig { program: "no-such-binary".into(), args: vec![], env: vec![] });
+        let handle = SidecarHandle::new(SupervisorConfig {
+            program: "no-such-binary".into(),
+            args: vec![],
+            env: vec![],
+        });
         let err = handle.call("sidecar.ping", json!({}), Duration::from_millis(10));
         assert!(matches!(err, Err(AppError::SidecarUnavailable)));
     }

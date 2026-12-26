@@ -93,9 +93,7 @@ pub fn sidecar_status(state: State<'_, AppState>) -> SidecarStatus {
         ready: state.sidecar.ready_info(),
         restarts: state.sidecar.restarts(),
         last_exit: state.sidecar.last_exit(),
-        handshaked: state
-            .handshaked
-            .load(std::sync::atomic::Ordering::SeqCst),
+        handshaked: state.handshaked.load(std::sync::atomic::Ordering::SeqCst),
         error: state.sidecar.error(),
     }
 }
@@ -156,7 +154,10 @@ pub async fn sidecar_ping(state: State<'_, AppState>) -> AppResult<PingResult> {
 
     Ok(PingResult {
         latency_ms: started.elapsed().as_millis() as u64,
-        sidecar_version: result.get("sidecarVersion").and_then(Value::as_str).map(str::to_string),
+        sidecar_version: result
+            .get("sidecarVersion")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -164,10 +165,16 @@ pub async fn sidecar_ping(state: State<'_, AppState>) -> AppResult<PingResult> {
 pub fn secret_status(req: SecretRequest) -> AppResult<SecretStatus> {
     let reference = SecretRef::provider(&req.provider, req.field.as_deref())?;
     match reference.exists() {
-        Ok(present) => Ok(SecretStatus { account: reference.account, present, store_available: true }),
-        Err(AppError::SecretStoreUnavailable) => {
-            Ok(SecretStatus { account: reference.account, present: false, store_available: false })
-        }
+        Ok(present) => Ok(SecretStatus {
+            account: reference.account,
+            present,
+            store_available: true,
+        }),
+        Err(AppError::SecretStoreUnavailable) => Ok(SecretStatus {
+            account: reference.account,
+            present: false,
+            store_available: false,
+        }),
         Err(err) => Err(err),
     }
 }
@@ -187,14 +194,22 @@ pub fn secret_set(req: SecretSetRequest) -> AppResult<SecretStatus> {
         ));
     }
     tracing::info!(target: "shell", provider = %req.provider, "credential stored");
-    Ok(SecretStatus { account: reference.account, present: true, store_available: true })
+    Ok(SecretStatus {
+        account: reference.account,
+        present: true,
+        store_available: true,
+    })
 }
 
 #[tauri::command]
 pub fn secret_delete(req: SecretRequest) -> AppResult<SecretStatus> {
     let reference = SecretRef::provider(&req.provider, req.field.as_deref())?;
     reference.delete()?;
-    Ok(SecretStatus { account: reference.account, present: false, store_available: true })
+    Ok(SecretStatus {
+        account: reference.account,
+        present: false,
+        store_available: true,
+    })
 }
 
 #[tauri::command]
@@ -206,7 +221,9 @@ pub fn secret_has(req: SecretRequest) -> AppResult<bool> {
 pub fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let dir = state.paths.data_dir.clone();
     std::fs::create_dir_all(&dir)?;
-    let _ = app.opener().open_path(dir.display().to_string(), None::<&str>);
+    let _ = app
+        .opener()
+        .open_path(dir.display().to_string(), None::<&str>);
     Ok(())
 }
 
@@ -216,7 +233,11 @@ mod tests {
 
     #[test]
     fn rejects_unknown_provider_ids_without_touching_the_store() {
-        let err = secret_status(SecretRequest { provider: "OpenAI/../../x".into(), field: None }).unwrap_err();
+        let err = secret_status(SecretRequest {
+            provider: "OpenAI/../../x".into(),
+            field: None,
+        })
+        .unwrap_err();
         assert!(matches!(err, AppError::SecretInvalid(_)));
     }
 

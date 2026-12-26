@@ -35,14 +35,18 @@ impl SecretRef {
         if !is_slug(field) {
             return Err(AppError::SecretInvalid(format!("secret field {field:?}")));
         }
-        Ok(Self { account: format!("provider/{provider}/{field}") })
+        Ok(Self {
+            account: format!("provider/{provider}/{field}"),
+        })
     }
 
     pub fn settings(name: &str) -> AppResult<Self> {
         if !is_slug(name) {
             return Err(AppError::SecretInvalid(format!("settings secret {name:?}")));
         }
-        Ok(Self { account: format!("settings/{name}") })
+        Ok(Self {
+            account: format!("settings/{name}"),
+        })
     }
 
     /// The value stored by the OS under `SERVICE` + account.
@@ -78,7 +82,9 @@ impl SecretRef {
         if value.len() > 8192 {
             return Err(AppError::SecretInvalid("secret too long".into()));
         }
-        self.entry()?.set_password(value).map_err(|err| map_error(&err))
+        self.entry()?
+            .set_password(value)
+            .map_err(|err| map_error(&err))
     }
 
     /// Remove a credential. Removing one that does not exist is not an error.
@@ -120,7 +126,15 @@ mod tests {
 
     #[test]
     fn rejects_path_or_injection_shaped_ids() {
-        for bad in ["OpenAI", "", "a/b", "a:b", "a b", "a".repeat(64).as_str(), "../x"] {
+        for bad in [
+            "OpenAI",
+            "",
+            "a/b",
+            "a:b",
+            "a b",
+            "a".repeat(64).as_str(),
+            "../x",
+        ] {
             assert!(SecretRef::provider(bad, None).is_err(), "{bad}");
         }
         assert!(SecretRef::provider("ok", Some("Bad Field")).is_err());

@@ -46,7 +46,8 @@ fn init_logging(log_dir: &std::path::Path) {
         .json()
         .with_env_filter(filter)
         .with_writer(move || match &file {
-            Some(handle) => Box::new(handle.try_clone().expect("clone log file")) as Box<dyn std::io::Write + Send>,
+            Some(handle) => Box::new(handle.try_clone().expect("clone log file"))
+                as Box<dyn std::io::Write + Send>,
             None => Box::new(std::io::sink()),
         });
     let _ = builder.try_init();
@@ -54,7 +55,9 @@ fn init_logging(log_dir: &std::path::Path) {
 
 /// Pick the runtime the sidecar runs under: the bundled node.exe when present,
 /// otherwise a system Node (development only).
-fn sidecar_runtime(resource_dir: Option<&std::path::Path>) -> Result<(String, Vec<String>), String> {
+fn sidecar_runtime(
+    resource_dir: Option<&std::path::Path>,
+) -> Result<(String, Vec<String>), String> {
     let entry = paths::locate_sidecar_entry(resource_dir).map_err(|err| err.to_string())?;
     let entry_arg = entry.display().to_string();
 

@@ -74,7 +74,10 @@ mod tests {
         for variant in variants {
             let text = variant.to_string();
             let (code, message) = text.split_once(": ").expect("code: message");
-            assert!(code.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{code}");
+            assert!(
+                code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{code}"
+            );
             assert!(!message.is_empty());
         }
     }

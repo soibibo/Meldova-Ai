@@ -16,11 +16,13 @@ mod backend {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
-        JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
 
     use crate::error::{AppError, AppResult};
 
@@ -58,7 +60,9 @@ mod backend {
                 if ok == 0 {
                     let err = std::io::Error::last_os_error();
                     CloseHandle(handle);
-                    return Err(AppError::Internal(format!("SetInformationJobObject failed: {err}")));
+                    return Err(AppError::Internal(format!(
+                        "SetInformationJobObject failed: {err}"
+                    )));
                 }
                 Ok(Self { handle })
             }
@@ -81,7 +85,9 @@ mod backend {
                 let err = std::io::Error::last_os_error();
                 CloseHandle(process);
                 if ok == 0 {
-                    return Err(AppError::Internal(format!("AssignProcessToJobObject failed: {err}")));
+                    return Err(AppError::Internal(format!(
+                        "AssignProcessToJobObject failed: {err}"
+                    )));
                 }
                 Ok(())
             }
@@ -90,7 +96,9 @@ mod backend {
         /// Terminate every process in the job immediately. The handle stays open.
         pub fn terminate(&self) -> u32 {
             // SAFETY: owned, valid handle; process count is returned by the API.
-            unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.handle, 1) as u32 }
+            unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(self.handle, 1) as u32
+            }
         }
     }
 
