@@ -44,6 +44,12 @@ jobs:
       - name: Unit tests (sidecar and UI)
         run: pnpm test
 
+      # Tauri's build script validates declared bundle resources, so the
+      # vendored runtime must exist before any cargo command runs - including
+      # clippy and fmt, which still execute the build script.
+      - name: Vendor the Node runtime
+        run: pnpm fetch:node
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -60,9 +66,6 @@ jobs:
 
       - name: Rust tests
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-
-      - name: Vendor the Node runtime
-        run: pnpm fetch:node
 
       - name: Build installer
         run: pnpm build
