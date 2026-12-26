@@ -1,0 +1,36 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/cargo-*.log
+apps/sidecar/vendor/
+
+# local data
+*.db
+*.db-journal
+*.db-wal
+*.log
+
+# env & secrets - never commit these
+.env
+.env.*
+!*.env.example
+*.pem
+*.key
+*.pfx
+
+# editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# local agent/session settings (per-machine; may contain tokens - never commit)
+.claude/
+
+# vendored runtime archive (re-downloaded by `pnpm fetch:node`)
+apps/desktop/src-tauri/vendor/*.zip

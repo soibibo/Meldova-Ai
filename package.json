@@ -1,0 +1,28 @@
+{
+  "name": "meldova",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Meldova - bring-your-own-key AI desktop harness",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @meldova/sidecar build && pnpm --filter @meldova/desktop tauri dev",
+    "build": "pnpm build:sidecar && pnpm --filter @meldova/desktop tauri build",
+    "build:sidecar": "pnpm --filter @meldova/sidecar build",
+    "build:sidecar:bundle": "pnpm --filter @meldova/sidecar build:bundle",
+    "fetch:node": "pnpm --filter @meldova/sidecar fetch:node",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "lint": "oxlint --deny-warnings apps packages",
+    "format": "oxfmt --write apps packages",
+    "check": "pnpm lint && pnpm typecheck && pnpm test",
+    "cargo:test": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "ci": "pnpm check && pnpm cargo:test && pnpm build"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0"
+  }
+}

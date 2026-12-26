@@ -1,0 +1,27 @@
+{
+  "name": "@meldova/sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Meldova agent sidecar: JSON-RPC over stdio, SQLite storage, providers.",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:bundle": "node scripts/build.mjs --bundle",
+    "fetch:node": "node scripts/fetch-node.mjs",
+    "dev": "node scripts/build.mjs --watch",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@meldova/shared": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

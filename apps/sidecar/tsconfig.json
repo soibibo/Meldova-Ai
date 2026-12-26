@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "rootDir": ".",
+    "paths": {
+      "@meldova/shared": ["../../packages/shared/src/index.ts"]
+    }
+  },
+  "include": ["src", "test", "scripts/*.mjs"]
+}

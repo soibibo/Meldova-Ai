@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Build scripts for these dependencies are trusted and run on install.
+allowBuilds:
+  esbuild: true
+  '@tauri-apps/cli': true

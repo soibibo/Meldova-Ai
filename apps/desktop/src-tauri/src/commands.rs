@@ -1,0 +1,230 @@
+//! The Tauri command surface.
+//!
+//! Deliberately small. The webview can ask about health, restart the agent,
+//! and manage *existence* of credentials - it can never read one back.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::error::{AppError, AppResult};
+use crate::platform::secrets::SecretRef;
+use crate::sidecar::{LastExit, SidecarHandle, SidecarState};
+
+pub struct AppState {
+    pub paths: crate::paths::AppPaths,
+    pub sidecar: SidecarHandle,
+    pub resource_dir: Option<PathBuf>,
+    pub handshaked: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Serialize)]
+pub struct SidecarStatus {
+    pub state: SidecarState,
+    pub ready: Option<Value>,
+    pub restarts: u32,
+    pub last_exit: Option<LastExit>,
+    pub handshaked: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    pub version: String,
+    pub tauri_version: String,
+    pub platform: String,
+    pub arch: String,
+    pub data_dir: String,
+    pub log_dir: String,
+    pub database_path: String,
+    pub sidecar_resource: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRequest {
+    pub provider: String,
+    pub field: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSetRequest {
+    pub provider: String,
+    pub field: Option<String>,
+    pub value: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SecretStatus {
+    pub account: String,
+    pub present: bool,
+    pub store_available: bool,
+}
+
+#[tauri::command]
+pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
+    let entry = crate::paths::locate_sidecar_entry(state.resource_dir.as_deref()).ok();
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").into(),
+        tauri_version: tauri::VERSION.into(),
+        platform: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
+        data_dir: state.paths.data_dir.display().to_string(),
+        log_dir: state.paths.log_dir.display().to_string(),
+        database_path: state.paths.database.display().to_string(),
+        sidecar_resource: entry.map(|p| p.display().to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn database_path(state: State<'_, AppState>) -> String {
+    state.paths.database.display().to_string()
+}
+
+#[tauri::command]
+pub fn sidecar_status(state: State<'_, AppState>) -> SidecarStatus {
+    SidecarStatus {
+        state: state.sidecar.state(),
+        ready: state.sidecar.ready_info(),
+        restarts: state.sidecar.restarts(),
+        last_exit: state.sidecar.last_exit(),
+        handshaked: state
+            .handshaked
+            .load(std::sync::atomic::Ordering::SeqCst),
+        error: state.sidecar.error(),
+    }
+}
+
+/// Blocking calls run off the async core threads so the UI never stalls.
+#[tauri::command]
+pub async fn sidecar_restart(state: State<'_, AppState>) -> AppResult<SidecarStatus> {
+    let handle = state.sidecar.clone();
+    let paths = state.paths.clone();
+    let handshaked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = handshaked.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.restart("requested from the app")?;
+        try_handshake(&handle, &paths)?;
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok::<(), AppError>(())
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))??;
+
+    Ok(SidecarStatus {
+        state: state.sidecar.state(),
+        ready: state.sidecar.ready_info(),
+        restarts: state.sidecar.restarts(),
+        last_exit: state.sidecar.last_exit(),
+        handshaked: true,
+        error: state.sidecar.error(),
+    })
+}
+
+pub fn try_handshake(handle: &SidecarHandle, paths: &crate::paths::AppPaths) -> AppResult<Value> {
+    if !matches!(handle.state(), SidecarState::Ready) {
+        return Err(AppError::SidecarUnavailable);
+    }
+    handle.handshake(
+        &paths.database.display().to_string(),
+        &paths.log_dir.display().to_string(),
+    )
+}
+
+#[derive(Serialize)]
+pub struct PingResult {
+    pub latency_ms: u64,
+    /// Sidecar version as reported by the handshake response, if any.
+    pub sidecar_version: Option<String>,
+}
+
+#[tauri::command]
+pub async fn sidecar_ping(state: State<'_, AppState>) -> AppResult<PingResult> {
+    let handle = state.sidecar.clone();
+    let started = Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        handle.call("sidecar.ping", json!({}), crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))??;
+
+    Ok(PingResult {
+        latency_ms: started.elapsed().as_millis() as u64,
+        sidecar_version: result.get("sidecarVersion").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+#[tauri::command]
+pub fn secret_status(req: SecretRequest) -> AppResult<SecretStatus> {
+    let reference = SecretRef::provider(&req.provider, req.field.as_deref())?;
+    match reference.exists() {
+        Ok(present) => Ok(SecretStatus { account: reference.account, present, store_available: true }),
+        Err(AppError::SecretStoreUnavailable) => {
+            Ok(SecretStatus { account: reference.account, present: false, store_available: false })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Store a key. The value touches this function's stack only and is not logged,
+/// echoed back, or written anywhere. It is verified by reading its length back.
+#[tauri::command]
+pub fn secret_set(req: SecretSetRequest) -> AppResult<SecretStatus> {
+    let reference = SecretRef::provider(&req.provider, req.field.as_deref())?;
+    reference.store(&req.value)?;
+
+    // Confirm by presence only; the stored value itself is never returned.
+    let present = reference.exists()?;
+    if !present {
+        return Err(AppError::SecretInvalid(
+            "credential store accepted the key but it cannot be read back".into(),
+        ));
+    }
+    tracing::info!(target: "shell", provider = %req.provider, "credential stored");
+    Ok(SecretStatus { account: reference.account, present: true, store_available: true })
+}
+
+#[tauri::command]
+pub fn secret_delete(req: SecretRequest) -> AppResult<SecretStatus> {
+    let reference = SecretRef::provider(&req.provider, req.field.as_deref())?;
+    reference.delete()?;
+    Ok(SecretStatus { account: reference.account, present: false, store_available: true })
+}
+
+#[tauri::command]
+pub fn secret_has(req: SecretRequest) -> AppResult<bool> {
+    SecretRef::provider(&req.provider, req.field.as_deref())?.exists()
+}
+
+#[tauri::command]
+pub fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let dir = state.paths.data_dir.clone();
+    std::fs::create_dir_all(&dir)?;
+    let _ = app.opener().open_path(dir.display().to_string(), None::<&str>);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_provider_ids_without_touching_the_store() {
+        let err = secret_status(SecretRequest { provider: "OpenAI/../../x".into(), field: None }).unwrap_err();
+        assert!(matches!(err, AppError::SecretInvalid(_)));
+    }
+
+    #[test]
+    fn set_request_deserializes_from_camel_case() {
+        let request: SecretSetRequest =
+            serde_json::from_str(r#"{"provider":"openai","field":"api_key","value":"x"}"#).unwrap();
+        assert_eq!(request.provider, "openai");
+        assert_eq!(request.field.as_deref(), Some("api_key"));
+    }
+}
