@@ -217,6 +217,99 @@ pub fn secret_has(req: SecretRequest) -> AppResult<bool> {
     SecretRef::provider(&req.provider, req.field.as_deref())?.exists()
 }
 
+// ---------------------------------------------------------------------------
+// Providers
+//
+// Provider records live in the sidecar's database, so these are thin blocking
+// passthroughs. Key *values* never travel here: `provider_save` writes the key
+// to Credential Manager on this side and then tells the sidecar only whether a
+// key now exists.
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn provider_list(state: State<'_, AppState>) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call("providers.list", json!({}), crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn provider_save(state: State<'_, AppState>, req: Value) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "providers.upsert",
+            req,
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn provider_remove(state: State<'_, AppState>, id: String) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "providers.remove",
+            json!({ "id": id }),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSecretRequest {
+    pub id: String,
+    pub value: Option<String>,
+}
+
+/// Create or update a provider and, when a value is given, store its key.
+///
+/// The key is written to Credential Manager here and never crosses into the
+/// sidecar. The sidecar only learns that a key is present, so the UI can show
+/// the right state without any component holding the secret.
+#[tauri::command]
+pub async fn provider_set_key(
+    state: State<'_, AppState>,
+    req: ProviderSecretRequest,
+) -> AppResult<Value> {
+    let reference = SecretRef::provider(&req.id, None)?;
+    match req.value.as_deref() {
+        Some(value) if !value.trim().is_empty() => {
+            reference.store(value)?;
+            if !reference.exists()? {
+                return Err(AppError::SecretInvalid(
+                    "credential store accepted the key but it cannot be read back".into(),
+                ));
+            }
+            tracing::info!(target: "shell", provider = %req.id, "credential stored");
+        }
+        Some(_) => reference.delete()?,
+        None => {}
+    }
+
+    let present = reference.exists()?;
+    let handle = state.sidecar.clone();
+    let id = req.id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "providers.markKey",
+            json!({ "id": id, "present": present }),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
 #[tauri::command]
 pub fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let dir = state.paths.data_dir.clone();

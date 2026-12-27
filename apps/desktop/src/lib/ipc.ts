@@ -8,7 +8,14 @@
  */
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { z } from 'zod';
-import { SidecarReadyParams, type LogLevel } from '@meldova/shared';
+import {
+  BUILTIN_PROVIDER_IDS,
+  PROVIDER_PRESETS,
+  SidecarReadyParams,
+  type LogLevel,
+  type ProviderConfig,
+  type ProviderKind,
+} from '@meldova/shared';
 
 export const Command = {
   sidecarStatus: 'sidecar_status',
@@ -21,6 +28,10 @@ export const Command = {
   secretHas: 'secret_has',
   databasePath: 'database_path',
   openDataDir: 'open_data_dir',
+  providerList: 'provider_list',
+  providerSave: 'provider_save',
+  providerRemove: 'provider_remove',
+  providerSetKey: 'provider_set_key',
 } as const;
 
 export type SidecarState = 'starting' | 'ready' | 'offline' | 'restarting' | 'stopped';
@@ -77,6 +88,49 @@ export interface IpcBackend {
   [Command.secretHas](req: SecretRequest): Promise<boolean>;
   [Command.databasePath](): Promise<string>;
   [Command.openDataDir](): Promise<void>;
+  [Command.providerList](): Promise<ProviderConfig[]>;
+  [Command.providerSave](req: ProviderSaveRequest): Promise<ProviderConfig>;
+  [Command.providerRemove](id: string): Promise<{ removed: boolean }>;
+  [Command.providerSetKey](req: ProviderKeyRequest): Promise<ProviderConfig>;
+}
+
+/** A provider as the sidecar stores it. Never contains a key value. */
+export interface ProviderSaveRequest {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  baseUrl: string | null;
+  defaultModel: string | null;
+  enabled: boolean;
+}
+
+export interface ProviderKeyRequest {
+  id: string;
+  /** A new key to store, or null to leave it alone. Empty string clears it. */
+  value: string | null;
+}
+
+const ProviderSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['openai', 'openai-compatible', 'anthropic', 'google']),
+  label: z.string(),
+  baseUrl: z.string().nullable(),
+  defaultModel: z.string().nullable(),
+  hasKey: z.boolean(),
+  enabled: z.boolean(),
+  builtin: z.boolean(),
+  createdAt: z.string(),
+});
+
+const ProviderListSchema = z.array(ProviderSchema);
+
+/** Validate what crossed the boundary, so a shape drift fails loudly here. */
+export function parseProviders(value: unknown): ProviderConfig[] {
+  return ProviderListSchema.parse(value);
+}
+
+export function parseProvider(value: unknown): ProviderConfig {
+  return ProviderSchema.parse(value);
 }
 
 export class IpcError extends Error {
@@ -143,6 +197,12 @@ function tauriBackend(): IpcBackend {
     [Command.secretHas]: (req) => invoke(Command.secretHas, { req }),
     [Command.databasePath]: () => invoke(Command.databasePath),
     [Command.openDataDir]: () => invoke(Command.openDataDir),
+    [Command.providerList]: async () => parseProviders(await invoke(Command.providerList)),
+    [Command.providerSave]: async (req) =>
+      parseProvider(await invoke(Command.providerSave, { req })),
+    [Command.providerRemove]: (id) => invoke(Command.providerRemove, { id }),
+    [Command.providerSetKey]: async (req) =>
+      parseProvider(await invoke(Command.providerSetKey, { req })),
   };
 }
 
@@ -150,6 +210,36 @@ function tauriBackend(): IpcBackend {
 export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
   const secrets = new Set<string>();
   const account = (req: SecretRequest) => `provider/${req.provider}/${req.field ?? 'api_key'}`;
+
+  // In-memory providers so the Settings screen can be exercised without a
+  // native build. Mirrors the sidecar's rules: presets seeded once, custom
+  // entries deletable, presets only disabled.
+  const providers = new Map<string, ProviderConfig>();
+  for (const preset of PROVIDER_PRESETS) {
+    providers.set(preset.id, {
+      id: preset.id,
+      kind: preset.kind,
+      label: preset.label,
+      baseUrl: preset.baseUrl,
+      defaultModel: preset.model,
+      hasKey: false,
+      enabled: true,
+      builtin: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+  }
+  const upsert = (req: ProviderSaveRequest): ProviderConfig => {
+    const previous = providers.get(req.id);
+    const next: ProviderConfig = {
+      ...req,
+      hasKey: previous?.hasKey ?? false,
+      builtin: BUILTIN_PROVIDER_IDS.has(req.id),
+      createdAt: previous?.createdAt ?? '2026-01-01T00:00:00.000Z',
+    };
+    providers.set(req.id, next);
+    return next;
+  };
+
   const base: IpcBackend = {
     [Command.sidecarStatus]: async () => ({
       state: 'ready',
@@ -194,6 +284,26 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
     [Command.secretHas]: async (req) => secrets.has(account(req)),
     [Command.databasePath]: async () => 'C:\\mock\\meldova.db',
     [Command.openDataDir]: async () => undefined,
+    [Command.providerList]: async () => [...providers.values()],
+    [Command.providerSave]: async (req) => upsert(req),
+    [Command.providerRemove]: async (id) => {
+      const existing = providers.get(id);
+      if (!existing) return { removed: false };
+      if (existing.builtin) {
+        providers.set(id, { ...existing, enabled: false });
+        return { removed: false };
+      }
+      providers.delete(id);
+      return { removed: true };
+    },
+    [Command.providerSetKey]: async (req) => {
+      const existing = providers.get(req.id);
+      if (!existing) throw new IpcError(`unknown provider: ${req.id}`, 'provider_missing');
+      const hasKey = req.value === null ? existing.hasKey : req.value.trim().length > 0;
+      const next = { ...existing, hasKey };
+      providers.set(req.id, next);
+      return next;
+    },
   };
   return { ...base, ...overrides };
 }
@@ -209,6 +319,10 @@ export const ipc = {
   secretHas: (req: SecretRequest) => getBackend()[Command.secretHas](req),
   databasePath: () => getBackend()[Command.databasePath](),
   openDataDir: () => getBackend()[Command.openDataDir](),
+  providerList: () => getBackend()[Command.providerList](),
+  providerSave: (req: ProviderSaveRequest) => getBackend()[Command.providerSave](req),
+  providerRemove: (id: string) => getBackend()[Command.providerRemove](id),
+  providerSetKey: (req: ProviderKeyRequest) => getBackend()[Command.providerSetKey](req),
 };
 
 export type { LogLevel };

@@ -177,6 +177,10 @@ pub fn run() {
             commands::secret_set,
             commands::secret_delete,
             commands::secret_has,
+            commands::provider_list,
+            commands::provider_save,
+            commands::provider_remove,
+            commands::provider_set_key,
             commands::open_data_dir,
         ])
         .build(tauri::generate_context!())

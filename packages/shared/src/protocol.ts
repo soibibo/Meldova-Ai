@@ -137,4 +137,8 @@ export const SidecarMethods = {
   HANDSHAKE: 'sidecar.handshake',
   PING: 'sidecar.ping',
   SHUTDOWN: 'sidecar.shutdown',
+  PROVIDERS_LIST: 'providers.list',
+  PROVIDERS_UPSERT: 'providers.upsert',
+  PROVIDERS_REMOVE: 'providers.remove',
+  PROVIDERS_MARK_KEY: 'providers.markKey',
 } as const;
