@@ -70,17 +70,22 @@ pub fn locate_sidecar_entry(resource_dir: Option<&Path>) -> AppResult<PathBuf> {
         list
     };
 
+    // Diagnostic: a packaged build once handed Node a bare drive ("C:"), so
+    // record exactly what each candidate resolved to and which was picked.
+    tracing::debug!(
+        target: "shell",
+        resource_dir = ?resource_dir,
+        candidates = ?candidates,
+        "locating sidecar entry"
+    );
+
     let found = candidates
         .iter()
         .find(|candidate| candidate.is_file())
         .cloned();
     found
         .map(|path| {
-            // The packaged app can report an empty or drive-relative resource
-            // directory, and Node resolves a relative entry against its own cwd,
-            // which fails with EISDIR on a bare drive like "C:". Always hand the
-            // child a fully resolved absolute path.
-            path.canonicalize().unwrap_or_else(|_| {
+            let absolute = path.canonicalize().unwrap_or_else(|_| {
                 if path.is_absolute() {
                     path
                 } else {
@@ -88,7 +93,11 @@ pub fn locate_sidecar_entry(resource_dir: Option<&Path>) -> AppResult<PathBuf> {
                         .map(|cwd| cwd.join(&path))
                         .unwrap_or(path)
                 }
-            })
+            });
+            // canonicalize() returns a verbatim path ("\\?\C:\...") on Windows.
+            // Node treats that prefix as a UNC host and collapses it to "C:",
+            // which fails with EISDIR - so strip it before the child sees it.
+            strip_verbatim(absolute)
         })
         .ok_or_else(|| {
             AppError::Internal(format!(
@@ -112,7 +121,30 @@ pub fn locate_bundled_node(resource_dir: Option<&Path>, entry: &Path) -> Option<
     if let Some(resources) = resource_dir {
         candidates.push(resources.join("sidecar").join("node.exe"));
     }
-    candidates.into_iter().find(|candidate| candidate.is_file())
+    let found = candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|path| match path.canonicalize() {
+            Ok(absolute) => strip_verbatim(absolute),
+            Err(_) => path,
+        });
+    tracing::debug!(target: "shell", node = ?found, "locating bundled node");
+    found
+}
+
+/// Remove the Windows verbatim prefix that `canonicalize()` adds.
+///
+/// `\\?\C:\dir\file` becomes `C:\dir\file`. The UNC form `\\?\UNC\server\share`
+/// becomes `\\server\share`. Other paths are returned unchanged.
+pub fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest.to_string());
+    }
+    path
 }
 
 #[cfg(test)]
@@ -133,6 +165,45 @@ mod tests {
         // The dev build's dist may exist locally; only assert it is a path or an error.
         if let Ok(path) = err {
             assert!(path.ends_with("main.cjs"));
+        }
+    }
+
+    /// The packaged app shipped a `\\?\C:\...` entry path and Node collapsed it
+    /// to a bare `C:`, failing with `EISDIR: lstat 'C:'`. Pin the fix.
+    #[test]
+    fn strips_the_verbatim_prefix() {
+        assert_eq!(
+            strip_verbatim(PathBuf::from(
+                r"\\?\C:\Users\me\AppData\Local\Meldova\sidecar\main.cjs"
+            )),
+            PathBuf::from(r"C:\Users\me\AppData\Local\Meldova\sidecar\main.cjs")
+        );
+        // UNC shares keep their leading double backslash.
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\main.cjs")),
+            PathBuf::from(r"\\server\share\main.cjs")
+        );
+        // Ordinary paths are untouched.
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"C:\plain\path")),
+            PathBuf::from(r"C:\plain\path")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from("main.cjs")),
+            PathBuf::from("main.cjs")
+        );
+    }
+
+    /// A stalled packaged run is much easier to read when the launch is logged.
+    #[test]
+    fn located_entry_is_never_verbatim() {
+        let dir = std::env::current_dir().expect("cwd");
+        if let Ok(entry) = locate_sidecar_entry(Some(&dir)) {
+            let text = entry.to_string_lossy();
+            assert!(
+                !text.starts_with(r"\\?\"),
+                "entry path still verbatim: {text}"
+            );
         }
     }
 }

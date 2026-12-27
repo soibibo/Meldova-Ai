@@ -350,6 +350,17 @@ impl SidecarHandle {
             command.creation_flags(CREATE_NO_WINDOW);
         }
 
+        // Record exactly what the child is launched with. A packaged build once
+        // handed Node a bare drive ("C:"), and without this line the only
+        // evidence was Node's own crash output.
+        tracing::info!(
+            target: "shell",
+            program = %config.program,
+            args = ?config.args,
+            cwd = ?std::env::current_dir().ok(),
+            "spawning sidecar"
+        );
+
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {

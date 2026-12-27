@@ -76,13 +76,6 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
                 )}
                 <Icon size={18} />
                 <span className="text-[9.5px] font-medium leading-none">{route.label}</span>
-                {!route.available && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-[9px] top-[7px] h-[4px] w-[4px] rounded-full"
-                    style={{ background: 'var(--text-faint)' }}
-                  />
-                )}
               </a>
             );
           })}

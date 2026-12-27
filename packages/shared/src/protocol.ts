@@ -141,4 +141,76 @@ export const SidecarMethods = {
   PROVIDERS_UPSERT: 'providers.upsert',
   PROVIDERS_REMOVE: 'providers.remove',
   PROVIDERS_MARK_KEY: 'providers.markKey',
+  CHAT_START: 'chat.start',
+  CHAT_CANCEL: 'chat.cancel',
 } as const;
+
+/**
+ * A streaming turn.
+ *
+ * `chat.start` replies immediately with a stream id (a request that replied only
+ * at the end could not be consumed as it arrives), then emits notifications
+ * carrying that id until the turn ends.
+ *
+ * Deltas are batched: one frame per token would flood the pipe and the UI.
+ */
+export const StreamNotifications = {
+  DELTA: 'stream.delta',
+  TOOL: 'stream.tool',
+  FINISH: 'stream.finish',
+  ERROR: 'stream.error',
+} as const;
+
+export const ChatStartParams = z.object({
+  /** Provider record id from providers.list. */
+  providerId: z.string().min(1).max(64),
+  /** Model id; falls back to the provider's default when omitted. */
+  model: z.string().min(1).max(200).optional(),
+  conversationId: z.string().min(1).max(64).optional(),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['system', 'user', 'assistant']),
+        content: z.string().max(400_000),
+      }),
+    )
+    .min(1),
+});
+export type ChatStartParams = z.infer<typeof ChatStartParams>;
+
+export const ChatStartResult = z.object({
+  streamId: z.string().min(1),
+  providerId: z.string(),
+  model: z.string(),
+});
+export type ChatStartResult = z.infer<typeof ChatStartResult>;
+
+export const StreamDeltaParams = z.object({
+  streamId: z.string(),
+  /** Accumulated text since the previous delta frame. */
+  text: z.string(),
+});
+export type StreamDeltaParams = z.infer<typeof StreamDeltaParams>;
+
+export const StreamFinishParams = z.object({
+  streamId: z.string(),
+  finishReason: z.string().nullable(),
+  usage: z
+    .object({
+      inputTokens: z.number().int().nonnegative().nullable(),
+      outputTokens: z.number().int().nonnegative().nullable(),
+    })
+    .nullable(),
+  /** True when the turn ended because the user cancelled it. */
+  cancelled: z.boolean(),
+});
+export type StreamFinishParams = z.infer<typeof StreamFinishParams>;
+
+export const StreamErrorParams = z.object({
+  streamId: z.string(),
+  /** Safe to show: provider status and message, never headers or keys. */
+  code: z.string(),
+  message: z.string(),
+  retryAfterMs: z.number().int().nonnegative().nullable(),
+});
+export type StreamErrorParams = z.infer<typeof StreamErrorParams>;

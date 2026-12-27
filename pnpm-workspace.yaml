@@ -6,3 +6,8 @@ packages:
 allowBuilds:
   esbuild: true
   '@tauri-apps/cli': true
+
+minimumReleaseAgeExclude:
+  - '@ai-sdk/anthropic@4.0.129'
+  - '@ai-sdk/gateway@4.0.181'
+  - ai@7.1.21

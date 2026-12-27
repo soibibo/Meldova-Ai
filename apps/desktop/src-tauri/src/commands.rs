@@ -240,11 +240,7 @@ pub async fn provider_list(state: State<'_, AppState>) -> AppResult<Value> {
 pub async fn provider_save(state: State<'_, AppState>, req: Value) -> AppResult<Value> {
     let handle = state.sidecar.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        handle.call(
-            "providers.upsert",
-            req,
-            crate::sidecar::DEFAULT_TIMEOUT,
-        )
+        handle.call("providers.upsert", req, crate::sidecar::DEFAULT_TIMEOUT)
     })
     .await
     .map_err(|err| AppError::Internal(err.to_string()))?
