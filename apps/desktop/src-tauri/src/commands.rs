@@ -316,6 +316,137 @@ pub fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> AppResult<()
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Chat, models and conversations
+//
+// The webview names a provider and a turn; it never sees a key. The shell reads
+// the key from Credential Manager, attaches it to that single sidecar request
+// in memory, and the sidecar drops it as soon as the adapter is built.
+// Stream frames come back as `stream.*` notifications, which the supervisor
+// forwards to the window as `meldova://stream` events.
+// ---------------------------------------------------------------------------
+
+/// Read the key for a provider for one request. A missing credential is not an
+/// error for local endpoints; the adapter simply runs without one.
+fn provider_key(provider_id: &str) -> Option<String> {
+    let reference = SecretRef::provider(provider_id, None).ok()?;
+    match keyring::Entry::new(crate::platform::secrets::SERVICE, &reference.account)
+        .ok()?
+        .get_password()
+    {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageInput {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStartRequest {
+    pub provider_id: String,
+    pub model: Option<String>,
+    pub conversation_id: Option<String>,
+    pub messages: Vec<ChatMessageInput>,
+}
+
+#[tauri::command]
+pub async fn chat_start(state: State<'_, AppState>, req: ChatStartRequest) -> AppResult<Value> {
+    let api_key = provider_key(&req.provider_id);
+    let mut params = json!({
+        "providerId": req.provider_id,
+        "messages": req.messages.iter().map(|m| json!({ "role": m.role, "content": m.content })).collect::<Vec<_>>(),
+    });
+    if let Some(model) = req.model.filter(|m| !m.trim().is_empty()) {
+        params["model"] = json!(model);
+    }
+    if let Some(conversation_id) = req.conversation_id.filter(|c| !c.trim().is_empty()) {
+        params["conversationId"] = json!(conversation_id);
+    }
+    if let Some(key) = api_key {
+        params["apiKey"] = json!(key);
+    }
+
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call("chat.start", params, crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn chat_cancel(state: State<'_, AppState>, stream_id: String) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "chat.cancel",
+            json!({ "streamId": stream_id }),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn models_list(state: State<'_, AppState>, provider_id: String) -> AppResult<Value> {
+    let api_key = provider_key(&provider_id);
+    let mut params = json!({ "providerId": provider_id });
+    if let Some(key) = api_key {
+        params["apiKey"] = json!(key);
+    }
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call("models.list", params, crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn conversations_list(state: State<'_, AppState>) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call("conversations.list", json!({}), crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn conversations_get(state: State<'_, AppState>, id: String) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "conversations.get",
+            json!({ "id": id }),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn conversations_remove(state: State<'_, AppState>, id: String) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "conversations.remove",
+            json!({ "id": id }),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

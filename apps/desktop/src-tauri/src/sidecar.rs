@@ -50,7 +50,13 @@ pub struct SupervisorConfig {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Called on the stdout reader thread for every `stream.*` notification.
+    /// Kept as a plain callback so the supervisor does not know about Tauri.
+    pub on_stream: Option<StreamSink>,
 }
+
+/// A sidecar notification handed to the shell. The value is the raw JSON frame.
+pub type StreamSink = Arc<dyn Fn(Value) + Send + Sync>;
 
 pub struct Running {
     child: Mutex<Child>,
@@ -122,6 +128,11 @@ impl Running {
                         }
                     }
                 } else if let Some(method) = value.get("method").and_then(Value::as_str) {
+                    // Stream frames are forwarded from the reader thread; by
+                    // the time they appear here they are already delivered.
+                    if method.starts_with("stream.") {
+                        return;
+                    }
                     tracing::debug!(
                         target: "sidecar",
                         event = method,
@@ -391,6 +402,7 @@ impl SidecarHandle {
         if let Some(stdout) = child.stdout.take() {
             let tx = tx.clone();
             let log = tracing::dispatcher::get_default(|d| d.clone());
+            let on_stream = config.on_stream.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name("sidecar-stdout".into())
@@ -400,12 +412,18 @@ impl SidecarHandle {
                         for line in reader.split(b'\n') {
                             match line {
                                 Ok(bytes) => {
-                                    if tx
-                                        .send(Event::Line(
-                                            String::from_utf8_lossy(&bytes).into_owned(),
-                                        ))
-                                        .is_err()
-                                    {
+                                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                                    // Deliver stream frames here, where they are read.
+                                    // A call() only pumps the channel while it waits,
+                                    // and a streaming turn runs while nothing calls.
+                                    if let Some(sink) = on_stream.as_ref() {
+                                        if let Some(frame) = stream_frame(&text) {
+                                            let _ = std::panic::catch_unwind(
+                                                std::panic::AssertUnwindSafe(|| sink(frame)),
+                                            );
+                                        }
+                                    }
+                                    if tx.send(Event::Line(text)).is_err() {
                                         break;
                                     }
                                 }
@@ -631,6 +649,17 @@ fn now_iso() -> String {
     format!("{}s-since-epoch", now.as_secs())
 }
 
+/// Parse a stdout line and return it only when it is a `stream.*` notification.
+fn stream_frame(line: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let method = value.get("method").and_then(Value::as_str)?;
+    if method.starts_with("stream.") && value.get("id").is_none() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,6 +705,7 @@ mod tests {
             program: node,
             args: vec![entry.display().to_string()],
             env: vec![],
+            on_stream: None,
         });
 
         handle.start().expect("sidecar starts");
@@ -769,6 +799,7 @@ mod tests {
             program: "no-such-binary".into(),
             args: vec![],
             env: vec![],
+            on_stream: None,
         });
         let err = handle.call("sidecar.ping", json!({}), Duration::from_millis(10));
         assert!(matches!(err, Err(AppError::SidecarUnavailable)));

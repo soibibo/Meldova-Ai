@@ -7,12 +7,21 @@
  * so the shell can be developed and tested without the native build.
  */
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { z } from 'zod';
 import {
   BUILTIN_PROVIDER_IDS,
+  ConversationDetail as ConversationDetailSchema,
+  ConversationRecord as ConversationRecordSchema,
+  ModelSummary as ModelSummarySchema,
   PROVIDER_PRESETS,
   SidecarReadyParams,
+  deriveConversationTitle,
+  type ConversationDetail,
+  type ConversationRecord,
   type LogLevel,
+  type MessageRecord,
+  type ModelSummary,
   type ProviderConfig,
   type ProviderKind,
 } from '@meldova/shared';
@@ -32,7 +41,16 @@ export const Command = {
   providerSave: 'provider_save',
   providerRemove: 'provider_remove',
   providerSetKey: 'provider_set_key',
+  chatStart: 'chat_start',
+  chatCancel: 'chat_cancel',
+  modelsList: 'models_list',
+  conversationsList: 'conversations_list',
+  conversationsGet: 'conversations_get',
+  conversationsRemove: 'conversations_remove',
 } as const;
+
+/** Tauri event name carrying stream frames from the shell to the window. */
+export const STREAM_EVENT = 'meldova://stream';
 
 export type SidecarState = 'starting' | 'ready' | 'offline' | 'restarting' | 'stopped';
 
@@ -92,7 +110,62 @@ export interface IpcBackend {
   [Command.providerSave](req: ProviderSaveRequest): Promise<ProviderConfig>;
   [Command.providerRemove](id: string): Promise<{ removed: boolean }>;
   [Command.providerSetKey](req: ProviderKeyRequest): Promise<ProviderConfig>;
+  [Command.chatStart](req: ChatStartRequest): Promise<ChatStarted>;
+  [Command.chatCancel](streamId: string): Promise<{ cancelled: boolean }>;
+  [Command.modelsList](providerId: string): Promise<ModelSummary[]>;
+  [Command.conversationsList](): Promise<ConversationRecord[]>;
+  [Command.conversationsGet](id: string): Promise<ConversationDetail>;
+  [Command.conversationsRemove](id: string): Promise<{ removed: boolean }>;
 }
+
+export interface ChatStartRequest {
+  providerId: string;
+  model: string | null;
+  conversationId: string | null;
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+}
+
+export interface ChatStarted {
+  streamId: string;
+  providerId: string;
+  model: string;
+  conversationId: string;
+}
+
+/** Frames the shell forwards from the sidecar to the window. */
+export type StreamEvent =
+  | { type: 'delta'; streamId: string; text: string }
+  | {
+      type: 'finish';
+      streamId: string;
+      finishReason: string | null;
+      usage: { inputTokens: number | null; outputTokens: number | null } | null;
+      cancelled: boolean;
+    }
+  | { type: 'error'; streamId: string; code: string; message: string; retryAfterMs: number | null };
+
+const StreamEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('delta'), streamId: z.string(), text: z.string() }),
+  z.object({
+    type: z.literal('finish'),
+    streamId: z.string(),
+    finishReason: z.string().nullable(),
+    usage: z
+      .object({
+        inputTokens: z.number().int().nonnegative().nullable(),
+        outputTokens: z.number().int().nonnegative().nullable(),
+      })
+      .nullable(),
+    cancelled: z.boolean(),
+  }),
+  z.object({
+    type: z.literal('error'),
+    streamId: z.string(),
+    code: z.string(),
+    message: z.string(),
+    retryAfterMs: z.number().int().nonnegative().nullable(),
+  }),
+]);
 
 /** A provider as the sidecar stores it. Never contains a key value. */
 export interface ProviderSaveRequest {
@@ -203,6 +276,31 @@ function tauriBackend(): IpcBackend {
     [Command.providerRemove]: (id) => invoke(Command.providerRemove, { id }),
     [Command.providerSetKey]: async (req) =>
       parseProvider(await invoke(Command.providerSetKey, { req })),
+    [Command.chatStart]: async (req) => {
+      const started = await invoke<{
+        streamId: string;
+        providerId: string;
+        model: string;
+        conversationId: string;
+      }>(Command.chatStart, { req });
+      return started;
+    },
+    [Command.chatCancel]: (streamId) =>
+      invoke<{ cancelled: boolean }>(Command.chatCancel, { streamId }),
+    [Command.modelsList]: async (providerId) => {
+      const models = await invoke<ModelSummary[]>(Command.modelsList, { providerId });
+      return z.array(ModelSummarySchema).parse(models);
+    },
+    [Command.conversationsList]: async () => {
+      const list = await invoke<ConversationRecord[]>(Command.conversationsList);
+      return z.array(ConversationRecordSchema).parse(list);
+    },
+    [Command.conversationsGet]: async (id) => {
+      const detail = await invoke<ConversationDetail>(Command.conversationsGet, { id });
+      return ConversationDetailSchema.parse(detail);
+    },
+    [Command.conversationsRemove]: (id) =>
+      invoke<{ removed: boolean }>(Command.conversationsRemove, { id }),
   };
 }
 
@@ -238,6 +336,98 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
     };
     providers.set(req.id, next);
     return next;
+  };
+
+  // Mock chat state: conversations, their messages, and the fake streams that
+  // feed the UI when there is no native backend (tests, browser layout work).
+  const conversations = new Map<string, ConversationRecord>();
+  const messages = new Map<string, MessageRecord[]>();
+  const activeStreams = new Map<string, { cancelled: boolean }>();
+  const streamListeners = new Set<(event: StreamEvent) => void>();
+  let streamSeq = 0;
+
+  const emit = (event: StreamEvent) => {
+    for (const listener of streamListeners) {
+      try {
+        listener(event);
+      } catch {
+        // A broken listener must not stop the others.
+      }
+    }
+  };
+
+  const mockChatStart = async (req: ChatStartRequest): Promise<ChatStarted> => {
+    const now = new Date().toISOString();
+    const conversationId = req.conversationId ?? `mock-${streamSeq + 1}`;
+    const firstUser = req.messages.find((m) => m.role === 'user')?.content ?? '';
+
+    const existing = conversations.get(conversationId);
+    conversations.set(conversationId, {
+      id: conversationId,
+      title: existing?.title ?? deriveConversationTitle(firstUser),
+      model: req.model ?? 'mock-model',
+      providerId: req.providerId,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    });
+
+    const list = messages.get(conversationId) ?? [];
+    list.push({
+      id: `msg-${list.length + 1}`,
+      conversationId,
+      role: 'user',
+      content: firstUser,
+      tokenCount: null,
+      createdAt: now,
+    });
+    messages.set(conversationId, list);
+
+    const streamId = `stream-${++streamSeq}`;
+    activeStreams.set(streamId, { cancelled: false });
+
+    // Emit deltas on a timer so batching and Stop behave like the real thing.
+    const chunks = `Echo: ${firstUser}`.match(/.{1,6}/gs) ?? [];
+    void (async () => {
+      for (const chunk of chunks) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (activeStreams.get(streamId)?.cancelled) break;
+        emit({ type: 'delta', streamId, text: chunk });
+      }
+      const cancelled = activeStreams.get(streamId)?.cancelled ?? false;
+      activeStreams.delete(streamId);
+      if (!cancelled) {
+        const reply = (messages.get(conversationId) ?? []);
+        reply.push({
+          id: `msg-${reply.length + 1}`,
+          conversationId,
+          role: 'assistant',
+          content: chunks.join(''),
+          tokenCount: null,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      emit({
+        type: 'finish',
+        streamId,
+        finishReason: cancelled ? 'cancelled' : 'stop',
+        usage: { inputTokens: firstUser.length, outputTokens: chunks.join('').length },
+        cancelled,
+      });
+    })();
+
+    return {
+      streamId,
+      providerId: req.providerId,
+      model: req.model ?? 'mock-model',
+      conversationId,
+    };
+  };
+
+  const mockCancel = async (streamId: string) => {
+    const active = activeStreams.get(streamId);
+    if (!active) return { cancelled: false };
+    active.cancelled = true;
+    return { cancelled: true };
   };
 
   const base: IpcBackend = {
@@ -304,8 +494,57 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
       providers.set(req.id, next);
       return next;
     },
+    [Command.modelsList]: async (providerId) => {
+      const provider = providers.get(providerId);
+      const model = provider?.defaultModel ?? 'mock-model';
+      return [
+        { id: model, label: `${model} (mock)`, capabilities: { tools: false, vision: false, contextLength: 128_000, streaming: true } },
+      ];
+    },
+    [Command.conversationsList]: async () =>
+      [...conversations.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)),
+    [Command.conversationsGet]: async (id) => {
+      const conversation = conversations.get(id);
+      if (!conversation) throw new IpcError(`unknown conversation: ${id}`, 'conversation_missing');
+      return { conversation, messages: messages.get(id) ?? [] };
+    },
+    [Command.conversationsRemove]: async (id) => {
+      const existed = conversations.delete(id);
+      messages.delete(id);
+      return { removed: existed };
+    },
+    [Command.chatStart]: async (req) => mockChatStart(req),
+    [Command.chatCancel]: async (streamId) => mockCancel(streamId),
   };
+  // The mock keeps its listeners here so subscribeStream can reach them.
+  mockStreamSink = (listener) => {
+    streamListeners.add(listener);
+    return () => streamListeners.delete(listener);
+  };
+
   return { ...base, ...overrides };
+}
+
+/**
+ * Where a mock backend publishes stream frames. Set by mockBackend so the
+ * subscription helper does not need to know which backend is active.
+ */
+let mockStreamSink: ((listener: (event: StreamEvent) => void) => () => void) | null = null;
+
+/**
+ * Subscribe to stream frames. Under Tauri these arrive as `meldova://stream`
+ * events; outside it, the mock backend feeds this through an in-memory set.
+ * Returns an unsubscribe function.
+ */
+export async function subscribeStream(listener: (event: StreamEvent) => void): Promise<() => void> {
+  if (isTauri()) {
+    const unlisten = await listen<unknown>(STREAM_EVENT, (event) => {
+      const parsed = StreamEventSchema.safeParse(event.payload);
+      if (parsed.success) listener(parsed.data);
+    });
+    return unlisten;
+  }
+  return mockStreamSink ? mockStreamSink(listener) : () => undefined;
 }
 
 export const ipc = {
@@ -323,6 +562,12 @@ export const ipc = {
   providerSave: (req: ProviderSaveRequest) => getBackend()[Command.providerSave](req),
   providerRemove: (id: string) => getBackend()[Command.providerRemove](id),
   providerSetKey: (req: ProviderKeyRequest) => getBackend()[Command.providerSetKey](req),
+  chatStart: (req: ChatStartRequest) => getBackend()[Command.chatStart](req),
+  chatCancel: (streamId: string) => getBackend()[Command.chatCancel](streamId),
+  modelsList: (providerId: string) => getBackend()[Command.modelsList](providerId),
+  conversationsList: () => getBackend()[Command.conversationsList](),
+  conversationsGet: (id: string) => getBackend()[Command.conversationsGet](id),
+  conversationsRemove: (id: string) => getBackend()[Command.conversationsRemove](id),
 };
 
 export type { LogLevel };

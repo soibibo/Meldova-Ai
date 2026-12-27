@@ -1,0 +1,139 @@
+/**
+ * Chat transcript state.
+ *
+ * Kept as a pure reducer so streaming behaviour — appending deltas, ending a
+ * turn, surfacing an error, cancelling — can be tested without a DOM, a
+ * backend or timers. The component only renders what this produces.
+ */
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  /** True while deltas are still arriving for this message. */
+  streaming: boolean;
+  /** Set when the turn that produced it failed. */
+  error: { code: string; message: string; retryAfterMs: number | null } | null;
+  cancelled: boolean;
+}
+
+export interface ChatState {
+  messages: ChatMessage[];
+  /** The stream currently feeding the last assistant message, if any. */
+  activeStreamId: string | null;
+}
+
+export type ChatAction =
+  | { type: 'reset'; messages: ChatMessage[] }
+  | { type: 'send'; id: string; text: string }
+  | { type: 'started'; streamId: string; assistantId: string }
+  | { type: 'delta'; streamId: string; text: string }
+  | { type: 'finish'; streamId: string; cancelled: boolean }
+  | { type: 'error'; streamId: string; code: string; message: string; retryAfterMs: number | null }
+  | { type: 'cancel-requested' };
+
+export const emptyChat: ChatState = { messages: [], activeStreamId: null };
+
+/** Find the assistant message fed by a stream id, by position of the turn. */
+function streamingIndex(state: ChatState): number {
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    if (state.messages[i]?.streaming) return i;
+  }
+  return -1;
+}
+
+export function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case 'reset':
+      return { messages: action.messages, activeStreamId: null };
+
+    case 'send':
+      // A new turn starts with the user message and an empty assistant bubble.
+      return {
+        activeStreamId: null,
+        messages: [
+          ...state.messages,
+          { id: action.id, role: 'user', content: action.text, streaming: false, error: null, cancelled: false },
+        ],
+      };
+
+    case 'started':
+      return {
+        activeStreamId: action.streamId,
+        messages: [
+          ...state.messages,
+          {
+            id: action.assistantId,
+            role: 'assistant',
+            content: '',
+            streaming: true,
+            error: null,
+            cancelled: false,
+          },
+        ],
+      };
+
+    case 'delta': {
+      const index = streamingIndex(state);
+      if (index === -1) return state;
+      const target = state.messages[index];
+      if (!target) return state;
+      // Ignore frames from a superseded stream so a late delta cannot corrupt a
+      // newer turn's text.
+      if (state.activeStreamId !== null && state.activeStreamId !== action.streamId) return state;
+
+      const updated = [...state.messages];
+      updated[index] = { ...target, content: target.content + action.text };
+      return { ...state, messages: updated };
+    }
+
+    case 'finish': {
+      const index = streamingIndex(state);
+      if (index === -1) return { ...state, activeStreamId: null };
+      const target = state.messages[index];
+      if (!target) return { ...state, activeStreamId: null };
+
+      const updated = [...state.messages];
+      updated[index] = { ...target, streaming: false, cancelled: action.cancelled };
+      return { messages: updated, activeStreamId: null };
+    }
+
+    case 'error': {
+      const index = streamingIndex(state);
+      if (index === -1) return { ...state, activeStreamId: null };
+      const target = state.messages[index];
+      if (!target) return { ...state, activeStreamId: null };
+
+      const updated = [...state.messages];
+      updated[index] = {
+        ...target,
+        streaming: false,
+        error: { code: action.code, message: action.message, retryAfterMs: action.retryAfterMs },
+      };
+      return { messages: updated, activeStreamId: null };
+    }
+
+    case 'cancel-requested': {
+      // Mark immediately so the UI stops animating before the backend confirms.
+      const index = streamingIndex(state);
+      if (index === -1) return state;
+      const target = state.messages[index];
+      if (!target) return state;
+      const updated = [...state.messages];
+      updated[index] = { ...target, cancelled: true };
+      return { ...state, messages: updated };
+    }
+
+    default:
+      return state;
+  }
+}
+
+/** Drop the failed assistant bubble and the turn that produced it, for Retry. */
+export function retryable(state: ChatState): { prompt: string | null; index: number } {
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    const message = state.messages[i];
+    if (message && message.role === 'user') return { prompt: message.content, index: i };
+  }
+  return { prompt: null, index: -1 };
+}

@@ -143,6 +143,10 @@ export const SidecarMethods = {
   PROVIDERS_MARK_KEY: 'providers.markKey',
   CHAT_START: 'chat.start',
   CHAT_CANCEL: 'chat.cancel',
+  MODELS_LIST: 'models.list',
+  CONVERSATIONS_LIST: 'conversations.list',
+  CONVERSATIONS_GET: 'conversations.get',
+  CONVERSATIONS_REMOVE: 'conversations.remove',
 } as const;
 
 /**
@@ -167,6 +171,11 @@ export const ChatStartParams = z.object({
   /** Model id; falls back to the provider's default when omitted. */
   model: z.string().min(1).max(200).optional(),
   conversationId: z.string().min(1).max(64).optional(),
+  /**
+   * The key for this turn, supplied by the shell from Credential Manager.
+   * Held in memory for the turn only: never stored, never logged.
+   */
+  apiKey: z.string().max(8192).optional(),
   messages: z
     .array(
       z.object({
@@ -182,7 +191,16 @@ export const ChatStartResult = z.object({
   streamId: z.string().min(1),
   providerId: z.string(),
   model: z.string(),
+  conversationId: z.string(),
 });
+
+/** Ask a provider what models it offers. */
+export const ModelsListParams = z.object({
+  providerId: z.string().min(1).max(64),
+  /** Optional so listing works for local endpoints that need no key. */
+  apiKey: z.string().max(8192).optional(),
+});
+export type ModelsListParams = z.infer<typeof ModelsListParams>;
 export type ChatStartResult = z.infer<typeof ChatStartResult>;
 
 export const StreamDeltaParams = z.object({

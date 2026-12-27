@@ -50,10 +50,10 @@ export const ROUTES: readonly RouteDef[] = [
     label: 'Chat',
     hint: 'Talk to any model with your own key',
     phase: 1,
-    available: false,
+    available: true,
     icon: ChatIcon,
     path: 'chat',
-    load: lazy(() => import('../routes/ComingSoon')),
+    load: lazy(() => import('../routes/Chat')),
   },
   {
     id: 'build',

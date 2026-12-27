@@ -16,7 +16,7 @@ pub mod sidecar;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tracing_subscriber::EnvFilter;
 
 use commands::AppState;
@@ -116,7 +116,17 @@ pub fn run() {
                 tracing::error!(target: "shell", "could not locate the sidecar: {err}");
                 err
             })?;
-            let handle = SidecarHandle::new(SupervisorConfig { program, args, env: vec![] });
+            let app_handle = app.handle().clone();
+            let handle = SidecarHandle::new(SupervisorConfig {
+                program,
+                args,
+                env: vec![],
+                on_stream: Some(std::sync::Arc::new(move |frame| {
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let _ = window.emit("meldova://stream", frame);
+                    }
+                })),
+            });
 
             match handle.start() {
                 Ok(()) => match commands::try_handshake(&handle, &app_paths) {
@@ -181,6 +191,12 @@ pub fn run() {
             commands::provider_save,
             commands::provider_remove,
             commands::provider_set_key,
+            commands::chat_start,
+            commands::chat_cancel,
+            commands::models_list,
+            commands::conversations_list,
+            commands::conversations_get,
+            commands::conversations_remove,
             commands::open_data_dir,
         ])
         .build(tauri::generate_context!())

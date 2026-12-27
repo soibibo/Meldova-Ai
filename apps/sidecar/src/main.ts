@@ -9,19 +9,28 @@
  * The process must never outlive the app: the Rust shell also places us in a
  * Windows Job Object, so even a crash of the shell takes this process with it.
  */
+import { randomUUID } from 'node:crypto';
 import {
+  ChatStartParams,
   HandshakeParams,
+  ModelsListParams,
   PROTOCOL_VERSION,
   ProviderUpsert,
   RPC_ERRORS,
   SidecarMethods,
+  StreamNotifications,
+  type ChatStartResult,
   type SidecarReadyParams,
 } from '@meldova/shared';
 import { RpcError, RpcTransport, type Handler } from './transport';
 import { createLogger, errorFields } from './log';
+import { addSecret } from './redact';
 import { openDatabase } from './storage/db';
 import { KeyValueStore } from './storage/kv';
 import { ProviderStore } from './storage/providers';
+import { ConversationStore } from './storage/conversations';
+import { StreamRegistry } from './streams';
+import { AdapterRegistry } from './providers/registry';
 
 const SIDECAR_VERSION = process.env.MELDOVA_SIDECAR_VERSION ?? '0.1.0';
 
@@ -31,6 +40,9 @@ let shuttingDown = false;
 let transport: RpcTransport | null = null;
 let kv: KeyValueStore | null = null;
 let providerStore: ProviderStore | null = null;
+let conversations: ConversationStore | null = null;
+let adapters: AdapterRegistry | null = null;
+let streams: StreamRegistry | null = null;
 let databaseHandle: { close(): void } | null = null;
 
 function announceReady(): void {
@@ -80,10 +92,36 @@ const handshake: Handler = (raw) => {
   databaseHandle = opening.db;
   kv = new KeyValueStore(opening.db);
   providerStore = new ProviderStore(opening.db);
+  conversations = new ConversationStore(opening.db);
   // Presets exist so the app is useful before anything is configured, and so
   // the Providers screen never looks empty. Existing rows are left untouched.
   const seeded = providerStore.seedBuiltins();
   if (seeded > 0) log.info('seeded provider presets', { count: seeded });
+
+  const store = providerStore;
+  adapters = new AdapterRegistry({
+    lookup: (id) => Promise.resolve(store.get(id)),
+    stubMode: process.env.MELDOVA_STUB_PROVIDER === '1',
+  });
+  streams = new StreamRegistry({
+    events: {
+      delta: (params) => {
+        // Accumulate here so the reply can be saved when the turn finishes.
+        const pending = turnText.get(params.streamId);
+        if (pending) pending.text += params.text;
+        transport?.notify(StreamNotifications.DELTA, params);
+      },
+      finish: (params) => {
+        persistAssistant(params.streamId, params.cancelled);
+        transport?.notify(StreamNotifications.FINISH, params);
+      },
+      error: (params) => {
+        turnText.delete(params.streamId);
+        transport?.notify(StreamNotifications.ERROR, params);
+      },
+    },
+    resolveAdapter: (providerId, apiKey) => resolveAdapter(providerId, apiKey),
+  });
   log.info('database ready', {
     fromVersion: opening.fromVersion,
     toVersion: opening.toVersion,
@@ -116,6 +154,127 @@ function providers(): ProviderStore {
   if (!providerStore) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
   return providerStore;
 }
+
+/**
+ * Per-turn state. A key arrives with chat.start and is handed straight to the
+ * adapter; it is never written to the database, a log line or an event frame.
+ */
+/** Text produced per stream, so the assistant message can be saved on finish. */
+const turnText = new Map<string, { conversationId: string; text: string }>();
+
+async function resolveAdapter(providerId: string, apiKey: string | null) {
+  if (!adapters) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  try {
+    return await adapters.resolve(providerId, apiKey);
+  } catch (err) {
+    throw new RpcError(RPC_ERRORS.INVALID_PARAMS, errorFields(err).error as string);
+  }
+}
+
+function persistAssistant(streamId: string, cancelled: boolean): void {
+  const pending = turnText.get(streamId);
+  turnText.delete(streamId);
+  if (!pending || !conversations) return;
+  const text = pending.text.trim();
+  // A cancelled turn keeps whatever it produced; an empty one saves nothing.
+  if (!text) return;
+  try {
+    conversations.append({
+      conversationId: pending.conversationId,
+      role: 'assistant',
+      content: text,
+    });
+  } catch (err) {
+    log.warn('could not save assistant message', { streamId, ...errorFields(err) });
+  }
+  if (cancelled) log.info('stream cancelled; partial reply saved', { streamId });
+}
+
+const chatStart: Handler = async (raw) => {
+  const parsed = ChatStartParams.safeParse(raw);
+  if (!parsed.success) {
+    throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Invalid chat request', parsed.error.issues);
+  }
+  if (!streams || !conversations) {
+    throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  }
+  const input = parsed.data;
+  const provider = providers().get(input.providerId);
+  if (!provider) throw new RpcError(RPC_ERRORS.INVALID_PARAMS, `Unknown provider: ${input.providerId}`);
+
+  // Safety net: the key is masked if it ever reaches a log line.
+  if (input.apiKey) addSecret(input.apiKey);
+
+  // Deltas arrive through the registry and finish() saves the reply, so the
+  // stream is registered before start() launches its first network read.
+  const firstUser = input.messages.find((message) => message.role === 'user');
+  let conversationId: string | null = null;
+  const started = await streams.start(input, (registered) => {
+    const conversation = conversations!.ensure({
+      id: input.conversationId ?? randomUUID(),
+      providerId: input.providerId,
+      model: registered.model,
+      titleFrom: firstUser?.content ?? '',
+    });
+    conversationId = conversation.id;
+    turnText.set(registered.streamId, { conversationId: conversation.id, text: '' });
+    if (firstUser) {
+      conversations!.append({
+        conversationId: conversation.id,
+        role: 'user',
+        content: firstUser.content,
+      });
+    }
+  });
+  if (!conversationId) throw new RpcError(RPC_ERRORS.INTERNAL, 'conversation was not registered');
+
+  const result: ChatStartResult = {
+    streamId: started.streamId,
+    providerId: started.providerId,
+    model: started.model,
+    conversationId,
+  };
+  return result;
+};
+
+const chatCancel: Handler = (raw) => {
+  const streamId = (raw as { streamId?: unknown } | null)?.streamId;
+  if (typeof streamId !== 'string') {
+    throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Expected { streamId }');
+  }
+  if (!streams) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  return streams.cancel(streamId);
+};
+
+const modelsList: Handler = async (raw) => {
+  const parsed = ModelsListParams.safeParse(raw);
+  if (!parsed.success) {
+    throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Expected { providerId }');
+  }
+  const adapter = await resolveAdapter(parsed.data.providerId, parsed.data.apiKey ?? null);
+  return adapter.listModels();
+};
+
+const conversationsList: Handler = () => {
+  if (!conversations) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  return conversations.list();
+};
+
+const conversationsGet: Handler = (raw) => {
+  const id = (raw as { id?: unknown } | null)?.id;
+  if (typeof id !== 'string') throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Expected { id }');
+  if (!conversations) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  const conversation = conversations.get(id);
+  if (!conversation) throw new RpcError(RPC_ERRORS.INVALID_PARAMS, `Unknown conversation: ${id}`);
+  return { conversation, messages: conversations.messages(id) };
+};
+
+const conversationsRemove: Handler = (raw) => {
+  const id = (raw as { id?: unknown } | null)?.id;
+  if (typeof id !== 'string') throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Expected { id }');
+  if (!conversations) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  return { removed: conversations.remove(id) };
+};
 
 const providersList: Handler = () => providers().list();
 
@@ -153,6 +312,12 @@ export function createHandlers(): Map<string, Handler> {
   handlers.set(SidecarMethods.PROVIDERS_UPSERT, providersUpsert);
   handlers.set(SidecarMethods.PROVIDERS_REMOVE, providersRemove);
   handlers.set(SidecarMethods.PROVIDERS_MARK_KEY, providersMarkKey);
+  handlers.set(SidecarMethods.CHAT_START, chatStart);
+  handlers.set(SidecarMethods.CHAT_CANCEL, chatCancel);
+  handlers.set(SidecarMethods.MODELS_LIST, modelsList);
+  handlers.set(SidecarMethods.CONVERSATIONS_LIST, conversationsList);
+  handlers.set(SidecarMethods.CONVERSATIONS_GET, conversationsGet);
+  handlers.set(SidecarMethods.CONVERSATIONS_REMOVE, conversationsRemove);
   return handlers;
 }
 
