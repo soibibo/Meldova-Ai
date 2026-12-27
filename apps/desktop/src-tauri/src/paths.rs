@@ -70,7 +70,10 @@ pub fn locate_sidecar_entry(resource_dir: Option<&Path>) -> AppResult<PathBuf> {
         list
     };
 
-    let found = candidates.iter().find(|candidate| candidate.is_file()).cloned();
+    let found = candidates
+        .iter()
+        .find(|candidate| candidate.is_file())
+        .cloned();
     found
         .map(|path| {
             // The packaged app can report an empty or drive-relative resource
@@ -81,7 +84,9 @@ pub fn locate_sidecar_entry(resource_dir: Option<&Path>) -> AppResult<PathBuf> {
                 if path.is_absolute() {
                     path
                 } else {
-                    std::env::current_dir().map(|cwd| cwd.join(&path)).unwrap_or(path)
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&path))
+                        .unwrap_or(path)
                 }
             })
         })
