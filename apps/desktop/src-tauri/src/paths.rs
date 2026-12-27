@@ -70,10 +70,21 @@ pub fn locate_sidecar_entry(resource_dir: Option<&Path>) -> AppResult<PathBuf> {
         list
     };
 
-    candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
-        .cloned()
+    let found = candidates.iter().find(|candidate| candidate.is_file()).cloned();
+    found
+        .map(|path| {
+            // The packaged app can report an empty or drive-relative resource
+            // directory, and Node resolves a relative entry against its own cwd,
+            // which fails with EISDIR on a bare drive like "C:". Always hand the
+            // child a fully resolved absolute path.
+            path.canonicalize().unwrap_or_else(|_| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir().map(|cwd| cwd.join(&path)).unwrap_or(path)
+                }
+            })
+        })
         .ok_or_else(|| {
             AppError::Internal(format!(
                 "sidecar entry not found; build it with `pnpm build:sidecar` (looked in: {})",
