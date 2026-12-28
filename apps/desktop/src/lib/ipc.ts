@@ -192,6 +192,8 @@ const ProviderSchema = z.object({
   hasKey: z.boolean(),
   enabled: z.boolean(),
   builtin: z.boolean(),
+  vision: z.boolean(),
+  tools: z.boolean(),
   createdAt: z.string(),
 });
 
@@ -323,6 +325,8 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
       hasKey: false,
       enabled: true,
       builtin: true,
+      vision: preset.vision ?? true,
+      tools: preset.tools ?? false,
       createdAt: '2026-01-01T00:00:00.000Z',
     });
   }
@@ -332,6 +336,8 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
       ...req,
       hasKey: previous?.hasKey ?? false,
       builtin: BUILTIN_PROVIDER_IDS.has(req.id),
+      vision: previous?.vision ?? true,
+      tools: previous?.tools ?? false,
       createdAt: previous?.createdAt ?? '2026-01-01T00:00:00.000Z',
     };
     providers.set(req.id, next);

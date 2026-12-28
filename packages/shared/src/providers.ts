@@ -59,6 +59,10 @@ export const ProviderConfig = z.object({
   enabled: z.boolean(),
   /** True for the built-in presets, which cannot be deleted. */
   builtin: z.boolean(),
+  /** Vision capability, editable by user because compatible endpoints vary. */
+  vision: z.boolean().default(true),
+  /** Tools capability, editable by user because compatible endpoints vary. */
+  tools: z.boolean().default(false),
   createdAt: z.string(),
 });
 export type ProviderConfig = z.infer<typeof ProviderConfig>;
@@ -87,6 +91,10 @@ export interface ProviderPreset {
   id: string;
   /** Suggested model, editable by the user. */
   model: string | null;
+  /** Vision capability, overridable per preset. */
+  vision?: boolean;
+  /** Tools capability, overridable per preset. */
+  tools?: boolean;
   note: string;
 }
 
@@ -97,6 +105,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-5.2',
+    vision: true,
     note: 'Official OpenAI API',
   },
   {
@@ -105,6 +114,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'Anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
     model: 'claude-sonnet-5-6',
+    vision: true,
     note: 'Claude models, official API',
   },
   {
@@ -113,6 +123,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
     model: null,
+    vision: true,
     note: 'One key, many models',
   },
   {
@@ -121,6 +132,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'Google AI Studio',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     model: 'gemini-3-pro',
+    vision: true,
     note: 'Gemini models',
   },
   {
@@ -129,6 +141,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'Groq',
     baseUrl: 'https://api.groq.com/openai/v1',
     model: null,
+    vision: true,
     note: 'Fast open-weight models',
   },
   {
@@ -137,6 +150,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'Ollama (local)',
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: null,
+    vision: true,
     note: 'Local models, no key needed',
   },
   {
@@ -145,9 +159,10 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: 'LM Studio (local)',
     baseUrl: 'http://127.0.0.1:1234/v1',
     model: null,
+    vision: true,
     note: 'Local models, no key needed',
   },
-] as const;
+];
 
 export const BUILTIN_PROVIDER_IDS = new Set(PROVIDER_PRESETS.map((preset) => preset.id));
 

@@ -23,6 +23,8 @@ interface Row {
   secret_ref: string | null;
   enabled: number;
   created_at: string;
+  vision: number;
+  tools: number;
 }
 
 const toConfig = (row: Row): ProviderConfig => ({
@@ -34,6 +36,8 @@ const toConfig = (row: Row): ProviderConfig => ({
   hasKey: row.secret_ref !== null && row.secret_ref !== '',
   enabled: row.enabled === 1,
   builtin: BUILTIN_PROVIDER_IDS.has(row.id),
+  vision: row.vision !== 0,
+  tools: row.tools !== 0,
   createdAt: row.created_at,
 });
 

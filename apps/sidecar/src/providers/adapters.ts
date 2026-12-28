@@ -34,6 +34,10 @@ export interface AdapterConfig {
   apiKey: string | null;
   /** Extra headers a user configured; never logged. */
   headers?: Record<string, string>;
+  /** Vision capability, read from provider config. */
+  vision?: boolean;
+  /** Tools capability, read from provider config. */
+  tools?: boolean;
 }
 
 const DEFAULT_BASE: Record<AdapterConfig['kind'], string | null> = {
@@ -46,11 +50,14 @@ const DEFAULT_BASE: Record<AdapterConfig['kind'], string | null> = {
 /** Conservative offsets so the UI can warn before a context overflow. */
 const CONSERVATIVE_CONTEXT = 128_000;
 
-function capabilitiesFor(kind: AdapterConfig['kind']): Capabilities {
+function capabilitiesFor(
+  kind: AdapterConfig['kind'],
+  config?: { vision?: boolean; tools?: boolean }
+): Capabilities {
   return {
     // Phase 1 does not send tools yet; the flag is honest about that.
-    tools: false,
-    vision: kind !== 'openai-compatible',
+    tools: config?.tools ?? false,
+    vision: config?.vision ?? kind !== 'openai-compatible',
     contextLength: CONSERVATIVE_CONTEXT,
     streaming: true,
   };
@@ -158,6 +165,11 @@ export class SdkAdapter implements ProviderAdapter {
 
   async stream(options: StreamOptions): Promise<StreamHandle> {
     const model = this.#model(options.model);
+
+    const caps = capabilitiesFor(this.kind, {
+      vision: this.#config.vision,
+      tools: this.#config.tools,
+    });
 
     const result = streamText({
       model,
