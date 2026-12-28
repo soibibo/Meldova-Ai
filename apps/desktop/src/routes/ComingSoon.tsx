@@ -29,11 +29,12 @@ export default function ComingSoon() {
         <dl className="grid grid-cols-[140px_1fr] gap-y-2 text-[12.5px]">
           <dt style={{ color: 'var(--text-faint)' }}>Working now</dt>
           <dd className="m-0" style={{ color: 'var(--text-muted)' }}>
-            App shell, sidecar process lifecycle, SQLite storage, encrypted key storage.
+            App shell, sidecar process lifecycle, SQLite storage, encrypted key storage, and streaming chat
+            with markdown.
           </dd>
           <dt style={{ color: 'var(--text-faint)' }}>Next up</dt>
           <dd className="m-0" style={{ color: 'var(--text-muted)' }}>
-            Phase 1: any provider with your own key, streaming chat.
+            Phase 2: the agent, a real terminal, and the web app builder.
           </dd>
         </dl>
 

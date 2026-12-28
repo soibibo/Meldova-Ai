@@ -14,6 +14,7 @@ import { ipc, subscribeStream, toIpcError, type ChatStartRequest, type StreamEve
 import { chatReducer, emptyChat } from '../app/chatState';
 import { cn } from '../lib/cn';
 import { AlertIcon, CloseIcon, PlusIcon, RestartIcon } from '../components/icons';
+import { MarkdownView } from '../components/Markdown';
 
 type SendState = { kind: 'idle' } | { kind: 'sending' } | { kind: 'streaming'; streamId: string };
 
@@ -390,14 +391,27 @@ export default function Chat() {
                   {message.cancelled && ' · stopped'}
                 </span>
                 <div
-                  className="selectable whitespace-pre-wrap rounded-[var(--radius-panel)] border px-3 py-2 text-[13px] leading-relaxed"
+                  className={cn(
+                    'rounded-[var(--radius-panel)] border px-3 py-2 text-[13px] leading-relaxed',
+                    message.role === 'user' && 'selectable whitespace-pre-wrap',
+                  )}
                   style={{
                     borderColor: 'var(--border)',
                     background: message.role === 'user' ? 'var(--bg-elevated)' : 'var(--bg-panel)',
                     color: 'var(--text)',
                   }}
                 >
-                  {message.content || (message.streaming ? '…' : '')}
+                  {message.content ? (
+                    // A user's own words stay verbatim: typing `**hi**` keeps
+                    // the asterisks. Only assistant output is parsed.
+                    message.role === 'user' ? (
+                      message.content
+                    ) : (
+                      <MarkdownView text={message.content} />
+                    )
+                  ) : (
+                    (message.streaming ? '…' : '')
+                  )}
                   {message.streaming && (
                     <span aria-hidden="true" className="ml-0.5 inline-block animate-pulse">
                       ▌

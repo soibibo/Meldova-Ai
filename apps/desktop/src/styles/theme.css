@@ -33,6 +33,12 @@
   --warn: #e0b357;
   --shadow: 0 10px 30px rgb(0 0 0 / 0.45);
 
+  /* Syntax colors for code in chat; only the roles highlight.js emits. */
+  --md-code-keyword: #d78bd0;
+  --md-code-string: #8fc98a;
+  --md-code-number: #e0b357;
+  --md-code-fn: #78b7e8;
+
   color-scheme: dark;
 }
 
@@ -57,6 +63,12 @@
     --ok: #2f7d4f;
     --warn: #8c6512;
     --shadow: 0 8px 24px rgb(40 30 10 / 0.12);
+
+    /* Darkened for 4.5:1 on the paper-white code surface. */
+    --md-code-keyword: #8a3d84;
+    --md-code-string: #2f6b34;
+    --md-code-number: #7a5410;
+    --md-code-fn: #1f5f92;
 
     color-scheme: light;
   }
@@ -99,6 +111,239 @@
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+/*
+  Markdown inside an assistant turn. Kept in plain CSS rather than utility
+  classes because react-markdown emits the elements, not us, so there is no
+  place to hang a className. Everything reads from the same tokens as the rest
+  of the app.
+*/
+@layer components {
+  .md {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6em;
+    min-width: 0;
+  }
+
+  /* Streamed text arrives one delta at a time; a trailing block must not jitter. */
+  .md > * {
+    margin: 0;
+  }
+
+  .md > :first-child {
+    margin-top: 0;
+  }
+
+  .md > :last-child {
+    margin-bottom: 0;
+  }
+
+  .md h1,
+  .md h2,
+  .md h3,
+  .md h4,
+  .md h5,
+  .md h6 {
+    font-weight: 600;
+    line-height: 1.3;
+    margin-top: 0.9em;
+  }
+
+  .md h1 {
+    font-size: 1.3em;
+  }
+
+  .md h2 {
+    font-size: 1.18em;
+  }
+
+  .md h3 {
+    font-size: 1.06em;
+  }
+
+  .md h4,
+  .md h5,
+  .md h6 {
+    font-size: 1em;
+  }
+
+  .md a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .md strong {
+    font-weight: 600;
+  }
+
+  .md ul,
+  .md ol {
+    padding-left: 1.4em;
+    margin: 0;
+  }
+
+  .md li + li {
+    margin-top: 0.25em;
+  }
+
+  /* Task lists from remark-gfm. */
+  .md li.task-list-item {
+    list-style: none;
+    margin-left: -1.2em;
+  }
+
+  .md input[type='checkbox'] {
+    margin-right: 0.45em;
+    accent-color: var(--accent);
+  }
+
+  .md blockquote {
+    border-left: 2px solid var(--border-strong);
+    padding-left: 0.8em;
+    color: var(--text-muted);
+  }
+
+  .md hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Inline code. */
+  .md :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    padding: 0.12em 0.34em;
+    border-radius: 4px;
+    background: var(--bg-hover);
+    border: 1px solid var(--border);
+    white-space: break-spaces;
+  }
+
+  .md table {
+    border-collapse: collapse;
+    font-size: 0.95em;
+    width: 100%;
+    display: block;
+    overflow-x: auto;
+  }
+
+  .md th,
+  .md td {
+    border: 1px solid var(--border);
+    padding: 0.35em 0.6em;
+    text-align: left;
+  }
+
+  .md th {
+    background: var(--bg-hover);
+    font-weight: 600;
+  }
+
+  .md img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+  }
+
+  /* Fenced code, with its own header bar for language and copy. */
+  .md-code {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-elevated);
+  }
+
+  .md-code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5em;
+    padding: 0.15em 0.4em 0.15em 0.7em;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-hover);
+  }
+
+  .md-code-lang {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.04em;
+    text-transform: lowercase;
+    color: var(--text-faint);
+  }
+
+  .md-code pre {
+    margin: 0;
+    padding: 0.7em 0.8em;
+    overflow-x: auto;
+    background: transparent;
+  }
+
+  .md-code pre code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text);
+    white-space: pre;
+  }
+
+  /*
+    highlight.js token colors, mapped onto the palette. Keyed on both class
+    shapes highlight emits so a version bump cannot silently drop them.
+  */
+  .md .hljs-keyword,
+  .md .hljs-selector-tag,
+  .md .hljs-built_in,
+  .md .hljs-type,
+  .md .hljs-name {
+    color: var(--md-code-keyword);
+  }
+
+  .md .hljs-string,
+  .md .hljs-attr,
+  .md .hljs-template-tag,
+  .md .hljs-addition {
+    color: var(--md-code-string);
+  }
+
+  .md .hljs-number,
+  .md .hljs-literal,
+  .md .hljs-symbol,
+  .md .hljs-meta {
+    color: var(--md-code-number);
+  }
+
+  .md .hljs-comment,
+  .md .hljs-quote,
+  .md .hljs-deletion {
+    color: var(--text-faint);
+    font-style: italic;
+  }
+
+  .md .hljs-title,
+  .md .hljs-title.function_,
+  .md .hljs-section,
+  .md .hljs-selector-id,
+  .md .hljs-selector-class {
+    color: var(--md-code-fn);
+  }
+
+  .md .hljs-variable,
+  .md .hljs-property,
+  .md .hljs-params,
+  .md .hljs-template-variable {
+    color: var(--text);
+  }
+
+  .md .hljs-emphasis {
+    font-style: italic;
+  }
+
+  .md .hljs-strong {
+    font-weight: 600;
   }
 }
 
