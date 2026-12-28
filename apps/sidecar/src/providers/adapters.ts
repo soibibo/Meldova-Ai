@@ -166,7 +166,7 @@ export class SdkAdapter implements ProviderAdapter {
   async stream(options: StreamOptions): Promise<StreamHandle> {
     const model = this.#model(options.model);
 
-    const caps = capabilitiesFor(this.kind, {
+    const _caps = capabilitiesFor(this.kind, {
       vision: this.#config.vision,
       tools: this.#config.tools,
     });
