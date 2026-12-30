@@ -20,6 +20,8 @@ pub struct AppState {
     pub sidecar: SidecarHandle,
     pub resource_dir: Option<PathBuf>,
     pub handshaked: std::sync::atomic::AtomicBool,
+    pub pty: crate::pty::PtyManager,
+    pub undo_stack: std::sync::Arc<std::sync::Mutex<Vec<crate::workspace::CheckpointRecord>>>,
 }
 
 #[derive(Serialize)]
@@ -497,6 +499,317 @@ pub async fn conversations_remove(state: State<'_, AppState>, id: String) -> App
     })
     .await
     .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+
+// ---------------------------------------------------------------------------
+// Workspace / agent tools (Phase 2)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacePathRequest {
+    pub project_path: String,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchRequest {
+    pub project_path: String,
+    pub query: String,
+    pub max_results: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceWriteRequest {
+    pub project_path: String,
+    pub path: String,
+    pub content: String,
+    pub approved_outside: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEditRequest {
+    pub project_path: String,
+    pub path: String,
+    pub old_string: String,
+    pub new_string: String,
+    pub replace_all: Option<bool>,
+    pub approved_outside: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRunRequest {
+    pub project_path: String,
+    pub command: String,
+    pub timeout_ms: Option<u64>,
+    pub background: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFetchRequest {
+    pub url: String,
+}
+
+fn ensure_project_root(project_path: &str) -> AppResult<std::path::PathBuf> {
+    crate::workspace::normalize_project_root(project_path)
+}
+
+fn guard_outside(project_root: &std::path::Path, path: &str, approved_outside: bool) -> AppResult<std::path::PathBuf> {
+    match crate::workspace::resolve_inside_project(project_root, path) {
+        Ok(p) => Ok(p),
+        Err(AppError::Forbidden(msg)) if approved_outside => {
+            // explicit user approval: allow absolute/relative path resolution without project containment
+            let candidate = {
+                let p = std::path::PathBuf::from(path);
+                if p.is_absolute() { p } else { project_root.join(p) }
+            };
+            Ok(candidate)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+pub async fn workspace_read_file(req: WorkspacePathRequest) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        crate::workspace::read_file(&root, &req.path)
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_list_dir(req: WorkspacePathRequest) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        crate::workspace::list_dir(&root, &req.path)
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_search(req: WorkspaceSearchRequest) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        crate::workspace::search_in_files(&root, &req.query, req.max_results.unwrap_or(100))
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_write_file(state: State<'_, AppState>, req: WorkspaceWriteRequest) -> AppResult<Value> {
+    let undo_stack = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        let approved = req.approved_outside.unwrap_or(false);
+        let _full = guard_outside(&root, &req.path, approved)?;
+        if let Ok(cp) = crate::workspace::checkpoint_file(&root, &req.path) {
+            if let Ok(mut stack) = undo_stack.lock() { stack.push(cp); if stack.len() > 200 { let drop_n = stack.len()-200; stack.drain(0..drop_n); } }
+        } else if approved {
+            let candidate = { let p = std::path::PathBuf::from(&req.path); if p.is_absolute() { p } else { root.join(&req.path) } };
+            let existed = candidate.exists();
+            let previous = if existed { std::fs::read_to_string(&candidate).ok() } else { None };
+            if let Ok(mut stack) = undo_stack.lock() { stack.push(crate::workspace::CheckpointRecord { path: candidate.display().to_string(), existed, previous_content: previous }); }
+        }
+        if approved {
+            let candidate = { let p = std::path::PathBuf::from(&req.path); if p.is_absolute() { p } else { root.join(&req.path) } };
+            if let Some(parent) = candidate.parent() { std::fs::create_dir_all(parent).map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?; }
+            std::fs::write(&candidate, &req.content).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
+            Ok(json!({ "path": candidate.display().to_string(), "bytes": req.content.as_bytes().len(), "outsideProject": true }))
+        } else {
+            crate::workspace::write_file(&root, &req.path, &req.content)
+        }
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_edit_file(state: State<'_, AppState>, req: WorkspaceEditRequest) -> AppResult<Value> {
+    let undo_stack = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        let approved = req.approved_outside.unwrap_or(false);
+        let _full = guard_outside(&root, &req.path, approved)?;
+        if let Ok(cp) = crate::workspace::checkpoint_file(&root, &req.path) {
+            if let Ok(mut stack) = undo_stack.lock() { stack.push(cp); }
+        } else if approved {
+            let candidate = { let p = std::path::PathBuf::from(&req.path); if p.is_absolute() { p } else { root.join(&req.path) } };
+            let existed = candidate.exists();
+            let previous = if existed { std::fs::read_to_string(&candidate).ok() } else { None };
+            if let Ok(mut stack) = undo_stack.lock() { stack.push(crate::workspace::CheckpointRecord { path: candidate.display().to_string(), existed, previous_content: previous }); }
+        }
+        if approved {
+            let candidate = { let p = std::path::PathBuf::from(&req.path); if p.is_absolute() { p } else { root.join(&req.path) } };
+            let original = std::fs::read_to_string(&candidate).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
+            let count = original.matches(&req.old_string).count();
+            if count == 0 { return Err(AppError::Invalid("oldString not found".into())); }
+            let replace_all = req.replace_all.unwrap_or(false);
+            if count > 1 && !replace_all { return Err(AppError::Invalid(format!("oldString matched {count} times; provide more context or set replaceAll"))); }
+            let updated = if replace_all { original.replace(&req.old_string, &req.new_string) } else { original.replacen(&req.old_string, &req.new_string, 1) };
+            std::fs::write(&candidate, &updated).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
+            Ok(json!({ "path": candidate.display().to_string(), "replacements": if replace_all { count } else { 1 }, "outsideProject": true }))
+        } else {
+            crate::workspace::edit_file(&root, &req.path, &req.old_string, &req.new_string, req.replace_all.unwrap_or(false))
+        }
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_run_command(req: WorkspaceRunRequest) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        crate::workspace::run_command(&root, &req.command, req.timeout_ms.unwrap_or(120_000), req.background.unwrap_or(false))
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_fetch_url(req: WorkspaceFetchRequest) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // minimal fetch via powershell Invoke-WebRequest to avoid adding reqwest; ok for MVP on Windows
+        let script = format!("$r=Invoke-WebRequest -Uri '{}' -UseBasicParsing -TimeoutSec 20; $r.Content | Select-Object -First 1", req.url.replace("'","''"));
+        let out = std::process::Command::new("powershell").arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(script).output()
+            .map_err(|e| AppError::Internal(format!("fetch failed: {e}")))?;
+        let body = String::from_utf8_lossy(&out.stdout).chars().take(20000).collect::<String>();
+        let err = String::from_utf8_lossy(&out.stderr).chars().take(4000).collect::<String>();
+        if !out.status.success() { return Err(AppError::Internal(format!("fetch failed: {}", err.trim()))); }
+        Ok(json!({ "url": req.url, "body": body }))
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_checkpoint(state: State<'_, AppState>, req: WorkspacePathRequest) -> AppResult<Value> {
+    let undo_stack = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        let cp = crate::workspace::checkpoint_file(&root, &req.path)?;
+        let path = cp.path.clone();
+        let existed = cp.existed;
+        undo_stack.lock().map_err(|_| AppError::Internal("undo lock poisoned".into()))?.push(cp);
+        Ok(json!({ "path": path, "existed": existed }))
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_undo(state: State<'_, AppState>) -> AppResult<Value> {
+    let undo_stack = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut stack = undo_stack.lock().map_err(|_| AppError::Internal("undo lock poisoned".into()))?;
+        let Some(record) = stack.pop() else { return Err(AppError::Invalid("Nothing to undo".into())); };
+        let path = record.path.clone();
+        crate::workspace::restore_checkpoint(&record)?;
+        Ok(json!({ "restored": path, "remaining": stack.len() }))
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+// Agent proxy (sidecar owns the loop)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStartRequest {
+    pub provider_id: String,
+    pub model: Option<String>,
+    pub conversation_id: Option<String>,
+    pub reasoning: Option<String>,
+    pub project_path: String,
+    pub prompt: String,
+    pub mode: Option<String>,
+}
+
+#[tauri::command]
+pub async fn agent_start(state: State<'_, AppState>, req: AgentStartRequest) -> AppResult<Value> {
+    let api_key = provider_key(&req.provider_id);
+    let mut params = json!({
+        "providerId": req.provider_id,
+        "projectPath": req.project_path,
+        "prompt": req.prompt,
+        "mode": req.mode.unwrap_or_else(|| "ask".to_string()),
+    });
+    if let Some(model) = req.model.filter(|m| !m.trim().is_empty()) { params["model"] = json!(model); }
+    if let Some(conversation_id) = req.conversation_id.filter(|c| !c.trim().is_empty()) { params["conversationId"] = json!(conversation_id); }
+    if let Some(reasoning) = req.reasoning.filter(|r| !r.trim().is_empty()) { params["reasoning"] = json!(reasoning); }
+    if let Some(key) = api_key { params["apiKey"] = json!(key); }
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || handle.call("agent.start", params, crate::sidecar::DEFAULT_TIMEOUT))
+        .await.map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolResultRequest {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub approved: bool,
+    pub result: Option<Value>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn agent_tool_result(state: State<'_, AppState>, req: AgentToolResultRequest) -> AppResult<Value> {
+    let params = json!({
+        "sessionId": req.session_id,
+        "toolCallId": req.tool_call_id,
+        "approved": req.approved,
+        "result": req.result,
+        "error": req.error,
+    });
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || handle.call("agent.tool_result", params, crate::sidecar::DEFAULT_TIMEOUT))
+        .await.map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn agent_cancel(state: State<'_, AppState>, session_id: String) -> AppResult<Value> {
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || handle.call("agent.cancel", json!({"sessionId": session_id}), crate::sidecar::DEFAULT_TIMEOUT))
+        .await.map_err(|err| AppError::Internal(err.to_string()))?
+}
+
+// PTY
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyCreateRequest { pub cwd: Option<String>, pub cols: Option<u16>, pub rows: Option<u16> }
+
+#[tauri::command]
+pub fn pty_create(app: AppHandle, state: State<'_, AppState>, req: PtyCreateRequest) -> AppResult<String> {
+    state.pty.create(app, req.cwd, req.cols.unwrap_or(120), req.rows.unwrap_or(30))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyWriteRequest { pub id: String, pub data: String }
+
+#[tauri::command]
+pub fn pty_write(state: State<'_, AppState>, req: PtyWriteRequest) -> AppResult<()> {
+    state.pty.write(&req.id, &req.data)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyResizeRequest { pub id: String, pub cols: u16, pub rows: u16 }
+
+#[tauri::command]
+pub fn pty_resize(state: State<'_, AppState>, req: PtyResizeRequest) -> AppResult<()> {
+    state.pty.resize(&req.id, req.cols, req.rows)
+}
+
+#[tauri::command]
+pub fn pty_kill(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.pty.kill(&id)
+}
+
+
+#[tauri::command]
+pub async fn pick_project_folder() -> AppResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select project folder'; $d.ShowNewFolderButton = $true; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }";
+        let out = std::process::Command::new("powershell")
+            .arg("-NoProfile").arg("-STA").arg("-NonInteractive").arg("-Command").arg(script)
+            .output()
+            .map_err(|e| AppError::Internal(format!("folder picker failed: {e}")))?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if path.is_empty() { Ok(None) } else { Ok(Some(path)) }
+    }).await.map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[cfg(test)]

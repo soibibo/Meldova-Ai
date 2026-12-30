@@ -23,6 +23,12 @@ pub enum AppError {
     #[error("secret_store_unavailable: Windows Credential Manager could not be reached")]
     SecretStoreUnavailable,
 
+    #[error("invalid: {0}")]
+    Invalid(String),
+
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
     #[error("io_failed: {0}")]
     Io(String),
 
@@ -68,6 +74,8 @@ mod tests {
             AppError::SidecarProtocol("x".into()),
             AppError::SecretInvalid("y".into()),
             AppError::SecretStoreUnavailable,
+            AppError::Invalid("i".into()),
+            AppError::Forbidden("f".into()),
             AppError::Io("z".into()),
             AppError::Internal("w".into()),
         ];

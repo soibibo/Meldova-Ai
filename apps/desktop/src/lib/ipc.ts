@@ -629,3 +629,107 @@ export const ipc = {
 };
 
 export type { LogLevel };
+
+
+export type AgentEvent =
+  | { type: 'status'; sessionId: string; state: string; message?: string; step?: number }
+  | { type: 'delta'; sessionId: string; text: string }
+  | { type: 'tool_request'; sessionId: string; toolCallId: string; name: string; args: Record<string, unknown>; summary: string; requiresApproval: boolean }
+  | { type: 'tool_done'; sessionId: string; toolCallId: string; name: string; approved: boolean; ok: boolean }
+  | { type: 'finish'; sessionId: string; conversationId: string; cancelled: boolean; finishReason: string | null }
+  | { type: 'error'; sessionId: string; code: string; message: string };
+
+function normalizeAgentEvent(payload: unknown): AgentEvent | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const frame = payload as { method?: unknown; params?: unknown };
+  if (typeof frame.method !== 'string' || !frame.method.startsWith('agent.')) return null;
+  const type = frame.method.slice('agent.'.length);
+  const params = frame.params && typeof frame.params === 'object' ? (frame.params as Record<string, unknown>) : null;
+  if (!params) return null;
+  return { type, ...(params as any) } as AgentEvent;
+}
+
+export async function subscribeAgent(listener: (event: AgentEvent) => void): Promise<() => void> {
+  if (isTauri()) {
+    const unlisten = await listen<unknown>(STREAM_EVENT, (event) => {
+      const normalized = normalizeAgentEvent(event.payload);
+      if (normalized) listener(normalized);
+    });
+    return unlisten;
+  }
+  return () => undefined;
+}
+
+export async function agentStart(req: { providerId: string; model?: string | null; conversationId?: string | null; reasoning?: string; projectPath: string; prompt: string; mode?: string }): Promise<any> {
+  if (!isTauri()) throw new Error('Agent is available in the desktop app only.');
+  return await (tauriInvoke as any)('agent_start', { req });
+}
+export async function agentCancel(sessionId: string): Promise<any> {
+  if (!isTauri()) return { cancelled: false };
+  return await (tauriInvoke as any)('agent_cancel', { sessionId });
+}
+export async function agentToolResult(req: { sessionId: string; toolCallId: string; approved: boolean; result?: unknown; error?: string }): Promise<any> {
+  if (!isTauri()) throw new Error('Agent tool result is available in the desktop app only.');
+  return await (tauriInvoke as any)('agent_tool_result', { req });
+}
+
+export async function workspaceReadFile(projectPath: string, path: string): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_read_file', { req: { projectPath, path } });
+}
+export async function workspaceListDir(projectPath: string, path: string): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_list_dir', { req: { projectPath, path } });
+}
+export async function workspaceSearch(projectPath: string, query: string, maxResults = 100): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_search', { req: { projectPath, query, maxResults } });
+}
+export async function workspaceWriteFile(req: { projectPath: string; path: string; content: string; approvedOutside?: boolean }): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_write_file', { req });
+}
+export async function workspaceEditFile(req: { projectPath: string; path: string; oldString: string; newString: string; replaceAll?: boolean; approvedOutside?: boolean }): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_edit_file', { req });
+}
+export async function workspaceRunCommand(projectPath: string, command: string, timeoutMs = 120000, background = false): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_run_command', { req: { projectPath, command, timeoutMs, background } });
+}
+export async function workspaceUndo(): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_undo');
+}
+export async function workspaceCheckpoint(projectPath: string, path: string): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_checkpoint', { req: { projectPath, path } });
+}
+
+export async function ptyCreate(req: { cwd?: string; cols?: number; rows?: number }): Promise<string> {
+  if (!isTauri()) throw new Error('Terminal is available in the desktop app only.');
+  return await (tauriInvoke as any)('pty_create', { req }) as string;
+}
+export async function ptyWrite(id: string, data: string): Promise<void> {
+  if (!isTauri()) return;
+  await (tauriInvoke as any)('pty_write', { req: { id, data } });
+}
+export async function ptyResize(id: string, cols: number, rows: number): Promise<void> {
+  if (!isTauri()) return;
+  await (tauriInvoke as any)('pty_resize', { req: { id, cols, rows } });
+}
+export async function ptyKill(id: string): Promise<void> {
+  if (!isTauri()) return;
+  await (tauriInvoke as any)('pty_kill', { id });
+}
+export async function subscribePty(listener: (event: { type: string; id: string; data?: string; exitCode?: number | null }) => void): Promise<() => void> {
+  if (!isTauri()) return () => undefined;
+  const unlisten = await listen<any>('meldova://pty', (event) => { if (event.payload) listener(event.payload as any); });
+  return unlisten;
+}
+
+
+export async function pickProjectFolder(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await (tauriInvoke as any)('pick_project_folder') as string | null;
+}

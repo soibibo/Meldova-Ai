@@ -11,6 +11,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import {
+  AgentStartParams,
+  AgentToolResultParams,
+  AgentNotifications,
   ChatStartParams,
   HandshakeParams,
   ModelsListParams,
@@ -31,6 +34,7 @@ import { KeyValueStore } from './storage/kv';
 import { ProviderStore } from './storage/providers';
 import { ConversationStore } from './storage/conversations';
 import { StreamRegistry } from './streams';
+import { AgentRunner } from './agent';
 import { AdapterRegistry } from './providers/registry';
 import { SdkAdapter } from './providers/adapters';
 import type { StreamHandle } from './providers/types';
@@ -46,6 +50,7 @@ let providerStore: ProviderStore | null = null;
 let conversations: ConversationStore | null = null;
 let adapters: AdapterRegistry | null = null;
 let streams: StreamRegistry | null = null;
+let agent: AgentRunner | null = null;
 let databaseHandle: { close(): void } | null = null;
 
 function announceReady(): void {
@@ -125,6 +130,28 @@ const handshake: Handler = (raw) => {
     },
     resolveAdapter: (providerId, apiKey) => resolveAdapter(providerId, apiKey),
   });
+
+  agent = new AgentRunner({
+    events: {
+      status: (params) => transport?.notify(AgentNotifications.STATUS, params),
+      delta: (params) => {
+        const pending = turnText.get(params.sessionId);
+        if (pending) pending.text += params.text;
+        transport?.notify(AgentNotifications.DELTA, params);
+      },
+      toolRequest: (params) => transport?.notify(AgentNotifications.TOOL_REQUEST, params),
+      toolDone: (params) => transport?.notify(AgentNotifications.TOOL_DONE, params),
+      finish: (params) => {
+        persistAssistant(params.sessionId, params.cancelled);
+        transport?.notify(AgentNotifications.FINISH, params);
+      },
+      error: (params) => {
+        turnText.delete(params.sessionId);
+        transport?.notify(AgentNotifications.ERROR, params);
+      },
+    },
+    resolveAdapter: (providerId, apiKey) => resolveAdapter(providerId, apiKey),
+  });
   log.info('database ready', {
     fromVersion: opening.fromVersion,
     toVersion: opening.toVersion,
@@ -162,7 +189,7 @@ function providers(): ProviderStore {
  * Per-turn state. A key arrives with chat.start and is handed straight to the
  * adapter; it is never written to the database, a log line or an event frame.
  */
-/** Text produced per stream, so the assistant message can be saved on finish. */
+/** Text produced per stream/agent session, so the assistant message can be saved on finish. */
 const turnText = new Map<string, { conversationId: string; text: string }>();
 
 async function resolveAdapter(providerId: string, apiKey: string | null) {
@@ -211,6 +238,7 @@ const chatStart: Handler = async (raw) => {
   // Deltas arrive through the registry and finish() saves the reply, so the
   // stream is registered before start() launches its first network read.
   const firstUser = input.messages.find((message) => message.role === 'user');
+  const lastUser = [...input.messages].reverse().find((message) => message.role === 'user');
   let conversationId: string | null = null;
   const started = await streams.start(input, (registered) => {
     const conversation = conversations!.ensure({
@@ -221,11 +249,11 @@ const chatStart: Handler = async (raw) => {
     });
     conversationId = conversation.id;
     turnText.set(registered.streamId, { conversationId: conversation.id, text: '' });
-    if (firstUser) {
+    if (lastUser) {
       conversations!.append({
         conversationId: conversation.id,
         role: 'user',
-        content: firstUser.content,
+        content: lastUser.content,
       });
     }
   });
@@ -247,6 +275,40 @@ const chatCancel: Handler = (raw) => {
   }
   if (!streams) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
   return streams.cancel(streamId);
+};
+
+const agentStart: Handler = async (raw) => {
+  const parsed = AgentStartParams.safeParse(raw);
+  if (!parsed.success) throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Invalid agent request', parsed.error.issues);
+  if (!agent || !conversations) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  const input = parsed.data;
+  if (input.apiKey) addSecret(input.apiKey);
+  let startedResult: any = null;
+  await agent.start(input, (s) => { startedResult = s; });
+  // ensure conversation exists
+  const conv = conversations.ensure({
+    id: input.conversationId ?? startedResult.conversationId,
+    providerId: input.providerId,
+    model: startedResult.model,
+    titleFrom: input.prompt,
+  });
+  turnText.set(startedResult.sessionId, { conversationId: conv.id, text: '' });
+  conversations.append({ conversationId: conv.id, role: 'user', content: input.prompt });
+  return { ...startedResult, conversationId: conv.id };
+};
+
+const agentCancel: Handler = (raw) => {
+  const sessionId = (raw as { sessionId?: unknown } | null)?.sessionId;
+  if (typeof sessionId !== 'string') throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Expected { sessionId }');
+  if (!agent) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  return agent.cancel(sessionId);
+};
+
+const agentToolResult: Handler = (raw) => {
+  const parsed = AgentToolResultParams.safeParse(raw);
+  if (!parsed.success) throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Invalid tool result', parsed.error.issues);
+  if (!agent) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
+  return agent.provideToolResult(parsed.data.sessionId, parsed.data.toolCallId, { approved: parsed.data.approved, result: parsed.data.result, error: parsed.data.error });
 };
 
 const modelsList: Handler = async (raw) => {
@@ -394,6 +456,9 @@ export function createHandlers(): Map<string, Handler> {
   handlers.set(SidecarMethods.CONVERSATIONS_LIST, conversationsList);
   handlers.set(SidecarMethods.CONVERSATIONS_GET, conversationsGet);
   handlers.set(SidecarMethods.CONVERSATIONS_REMOVE, conversationsRemove);
+  handlers.set(SidecarMethods.AGENT_START, agentStart);
+  handlers.set(SidecarMethods.AGENT_CANCEL, agentCancel);
+  handlers.set(SidecarMethods.AGENT_TOOL_RESULT, agentToolResult);
   return handlers;
 }
 

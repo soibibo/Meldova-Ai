@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/shared';
-import { ipc, subscribeStream, toIpcError, type ChatStartRequest, type StreamEvent } from '../lib/ipc';
+import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
 import { chatReducer, emptyChat } from '../app/chatState';
 import { cn } from '../lib/cn';
 import { AlertIcon, CloseIcon, PlusIcon, RestartIcon, SendIcon } from '../components/icons';
@@ -69,6 +69,12 @@ export default function Chat() {
   const [model, setModel] = useState<string>(() => readStored(LAST_MODEL_KEY));
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [attachments, setAttachments] = useState<{id:string; name:string; dataUrl:string; type:string}[]>([]);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionItems, setMentionItems] = useState<string[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const attachRef = useRef<HTMLInputElement>(null);
   const [send, setSend] = useState<SendState>({ kind: 'idle' });
   const [error, setError] = useState<string | null>(null);
   const [reasoning, setReasoning] = useState<'off' | 'low' | 'medium' | 'high' | 'max'>(() => {
@@ -78,6 +84,50 @@ export default function Chat() {
     } catch {}
     return 'off';
   });
+  const [chatMode, setChatMode] = useState<'chat' | 'build' | 'plan'>(() => {
+    try { const v = localStorage.getItem('meldova.chat.mode'); return (v === 'build' || v === 'plan' || v === 'chat') ? v : 'chat'; } catch { return 'chat'; }
+  });
+  const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
+  const [pendingTool, setPendingTool] = useState<any | null>(null);
+  const [activeProjectPath, setActiveProjectPath] = useState('');
+  const [projects, setProjects] = useState<any[]>(() => {
+    try { const raw = localStorage.getItem('meldova.projects'); const p = raw ? JSON.parse(raw) : []; return Array.isArray(p) ? p : []; } catch { return []; }
+  });
+  const [showAddProject, setShowAddProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [newProjectPath, setNewProjectPath] = useState('');
+
+  const refreshProjects = useCallback(() => {
+    try {
+      const raw = localStorage.getItem('meldova.projects');
+      const p = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(p) ? p : [];
+      setProjects(list);
+      const activeId = localStorage.getItem('meldova.activeProject') || '';
+      const ap = list.find((x: any) => x && x.id === activeId) || null;
+      setActiveProjectName((ap && (ap.name || ap.path)) || '');
+      setActiveProjectPath((ap && ap.path) || '');
+    } catch {}
+  }, []);
+
+  const addProject = useCallback(() => {
+    const path = newProjectPath.trim();
+    if (!path) return;
+    const entry = { id: 'proj-' + Date.now() + '-' + Math.random().toString(36).slice(2,8), name: newProjectName.trim() || path.split(/[/\\]/).filter(Boolean).pop() || 'Project', path, addedAt: new Date().toISOString() };
+    const next = [entry, ...projects.filter((p:any) => p.path !== entry.path)];
+    setProjects(next);
+    try { localStorage.setItem('meldova.projects', JSON.stringify(next)); localStorage.setItem('meldova.activeProject', entry.id); } catch {}
+    setActiveProjectName(entry.name);
+    setActiveProjectPath(entry.path);
+    setNewProjectName(''); setNewProjectPath(''); setShowAddProject(false);
+  }, [newProjectName, newProjectPath, projects]);
+
+  const selectProject = useCallback((id: string) => {
+    try { if (id) localStorage.setItem('meldova.activeProject', id); else localStorage.removeItem('meldova.activeProject'); } catch {}
+    const p = projects.find((x:any)=>x.id===id);
+    setActiveProjectName((p && (p.name || p.path)) || '');
+    setActiveProjectPath((p && p.path) || '');
+  }, [projects]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('meldova.chat.sidebarOpen') !== '0'; } catch { return true; }
   });
@@ -86,19 +136,10 @@ export default function Chat() {
   const streamRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const load = () => {
-      try {
-        const raw = localStorage.getItem('meldova.projects');
-        const projects = raw ? JSON.parse(raw) : [];
-        const activeId = localStorage.getItem('meldova.activeProject') || '';
-        const p = Array.isArray(projects) ? projects.find((x: any) => x && x.id === activeId) : null;
-        setActiveProjectName((p && (p.name || p.path)) || '');
-      } catch { setActiveProjectName(''); }
-    };
-    load();
-    window.addEventListener('focus', load);
-    return () => window.removeEventListener('focus', load);
-  }, []);
+    refreshProjects();
+    window.addEventListener('focus', refreshProjects);
+    return () => window.removeEventListener('focus', refreshProjects);
+  }, [refreshProjects]);
 
   useEffect(() => {
     try { localStorage.setItem('meldova.chat.sidebarOpen', sidebarOpen ? '1' : '0'); } catch { /* ignore */ }
@@ -107,6 +148,9 @@ export default function Chat() {
   useEffect(() => {
     try { localStorage.setItem('meldova.chat.reasoning', reasoning); } catch { /* ignore */ }
   }, [reasoning]);
+  useEffect(() => {
+    try { localStorage.setItem('meldova.chat.mode', chatMode); } catch { /* ignore */ }
+  }, [chatMode]);
 
   const streaming = send.kind === 'streaming';
 
@@ -218,6 +262,11 @@ export default function Chat() {
       setConversationId(id);
       setProviderId(detail.conversation.providerId ?? '');
       setModel(detail.conversation.model ?? '');
+      setError(null);
+      setSend({ kind: 'idle' });
+      setAgentSessionId(null);
+      setPendingTool(null);
+      streamRef.current = null;
       dispatch({
         type: 'reset',
         messages: detail.messages
@@ -253,7 +302,7 @@ export default function Chat() {
   );
 
   const sendTurn = useCallback(
-    async (text: string, baseMessages: { role: 'user' | 'assistant'; content: string }[]) => {
+    async (text: string, baseMessages: { role: 'user' | 'assistant'; content: string }[], attachmentsForMessage: {name:string; dataUrl:string; type:string}[] = []) => {
       if (!providerId) {
         setError('Choose a provider in Settings first.');
         return;
@@ -264,10 +313,18 @@ export default function Chat() {
       setError(null);
       setSend({ kind: 'sending' });
       const pendingId = `assistant-pending-${Date.now()}`;
-      dispatch({ type: 'send', id: `user-${Date.now()}`, text: trimmed });
+      dispatch({ type: 'send', id: `user-${Date.now()}`, text: trimmed, attachments: attachmentsForMessage });
       // Create the streaming bubble before chatStart so early stream frames are not dropped.
       dispatch({ type: 'started', streamId: 'pending', assistantId: pendingId });
 
+      if (chatMode === 'build' || chatMode === 'plan') {
+        if (!activeProjectPath) throw new Error('Select an active project in Settings > Workspace first.');
+        setAgentSessionId('pending');
+        const r: any = await agentStart({ providerId, model: model || null, conversationId, reasoning, projectPath: activeProjectPath, prompt: trimmed, mode: chatMode === 'plan' ? 'plan' : 'ask' });
+        setAgentSessionId(r.sessionId);
+        dispatch({ type: 'bind', streamId: r.sessionId });
+        return;
+      }
       const request: ChatStartRequest = {
         providerId,
         model: model || null,
@@ -291,7 +348,7 @@ export default function Chat() {
         setSend({ kind: 'idle' });
       }
     },
-    [conversationId, model, providerId, reasoning, refreshConversations],
+    [conversationId, model, providerId, reasoning, refreshConversations, chatMode, activeProjectPath, dispatch],
   );
 
   const history = useMemo(
@@ -302,10 +359,59 @@ export default function Chat() {
     [state.messages],
   );
 
+  const refreshMention = useCallback(async (query: string) => {
+    if (!activeProjectPath) { setMentionItems([]); return; }
+    try {
+      const r: any = await workspaceListDir(activeProjectPath, '.');
+      const entries = Array.isArray(r?.entries) ? r.entries : [];
+      const q = query.toLowerCase();
+      const items = entries.map((e:any) => String(e.path || e.name || '')).filter((p:string) => p && (!q || p.toLowerCase().includes(q))).slice(0, 8);
+      setMentionItems(items);
+      setMentionIndex(0);
+    } catch { setMentionItems([]); }
+  }, [activeProjectPath]);
+
+  const onDraftChange = useCallback((value: string, cursor: number) => {
+    setDraft(value);
+    const before = value.slice(0, cursor);
+    const m = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (m) { setMentionOpen(true); setMentionQuery(m[1] || ''); void refreshMention(m[1] || ''); }
+    else { setMentionOpen(false); setMentionQuery(''); }
+  }, [refreshMention]);
+
+  const insertMention = useCallback((path: string) => {
+    const ta = document.getElementById('meldova-chat-input') as HTMLTextAreaElement | null;
+    const cursor = ta?.selectionStart ?? draft.length;
+    const before = draft.slice(0, cursor);
+    const after = draft.slice(cursor);
+    const replaced = before.replace(/(?:^|\s)@([^\s@]*)$/, (match) => (match.startsWith(' ') ? ' @' : '@') + path + ' ');
+    const next = replaced + after;
+    setDraft(next);
+    setMentionOpen(false);
+    requestAnimationFrame(() => { if (ta) { const pos = replaced.length; ta.focus(); ta.setSelectionRange(pos, pos); } });
+  }, [draft]);
+
+  const addImages = useCallback(async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const reads = await Promise.all(Array.from(files).slice(0, 4).map((file) => new Promise<{id:string;name:string;dataUrl:string;type:string}>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ id: Math.random().toString(36).slice(2), name: file.name, dataUrl: String(reader.result || ''), type: file.type || 'image/*' });
+      reader.readAsDataURL(file);
+    })));
+    setAttachments((prev) => [...prev, ...reads].slice(0, 6));
+  }, []);
+
   const onSubmit = () => {
     const text = draft;
+    const trimmedBase = text.trim();
+    if (!trimmedBase && attachments.length === 0) return;
+    const attachmentNote = attachments.length ? `\n\n[Attached images: ${attachments.map((a)=>a.name).join(', ')}]` : '';
+    const finalText = (trimmedBase + attachmentNote).trim();
+    const atts = attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl, type: a.type }));
     setDraft('');
-    void sendTurn(text, history);
+    setAttachments([]);
+    setMentionOpen(false);
+    void sendTurn(finalText, history, atts);
   };
 
   const stop = () => {
@@ -328,6 +434,7 @@ export default function Chat() {
       before
         .filter((message) => !message.error)
         .map((message) => ({ role: message.role, content: message.content })),
+      (lastUser as any).attachments ?? [],
     );
   };
 
@@ -343,31 +450,55 @@ export default function Chat() {
         }}
         aria-label="Conversations"
       >
-        <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-4">
-          <div className="flex min-w-0 flex-col">
-            <span className="section-label">Conversations</span>
-            <span className="mt-1 text-[11px]" style={{ color: 'var(--text-faint)' }}>
-              {conversations.length} {conversations.length === 1 ? 'thread' : 'threads'}
-              {activeProjectName ? ` · ${activeProjectName}` : ''}
-            </span>
+        <div className="px-3 pb-3 pt-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-col">
+              <span className="section-label">Conversations</span>
+              <span className="mt-1 text-[11px]" style={{ color: 'var(--text-faint)' }}>
+                {conversations.length} {conversations.length === 1 ? 'thread' : 'threads'}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="New chat"
+              title="New chat"
+              onClick={() => {
+                setConversationId(null);
+                dispatch({ type: 'reset', messages: [] });
+              }}
+              className="icon-btn border"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
+            >
+              <PlusIcon size={14} />
+            </button>
           </div>
-          <button
-            type="button"
-            aria-label="New chat"
-            title="New chat"
-            onClick={() => {
-              setConversationId(null);
-              dispatch({ type: 'reset', messages: [] });
-            }}
-            className="icon-btn border"
-            style={{
-              borderColor: 'var(--border)',
-              background: 'var(--bg-panel)',
-              color: 'var(--text-muted)',
-            }}
-          >
-            <PlusIcon size={14} />
-          </button>
+
+          <div className="mt-3 rounded-[10px] border px-2.5 py-2" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-panel) 55%, transparent)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] uppercase tracking-[0.06em]" style={{ color: 'var(--text-faint)' }}>Project</span>
+              <button type="button" className="text-[10.5px]" style={{ color: 'var(--accent)' }} onClick={() => setShowAddProject((v)=>!v)}>{showAddProject ? 'Cancel' : '+ Add'}</button>
+            </div>
+            <select
+              className="mt-1.5 h-8 w-full rounded-md border bg-transparent px-2 text-[11px]"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+              value={projects.find((p:any)=>p.path===activeProjectPath)?.id || ''}
+              onChange={(e) => selectProject(e.target.value)}
+            >
+              <option value="">No project selected</option>
+              {projects.map((p:any) => <option key={p.id} value={p.id}>{p.name || p.path}</option>)}
+            </select>
+            {activeProjectPath && <div className="mt-1 truncate font-mono text-[10px]" style={{ color: 'var(--text-faint)' }} title={activeProjectPath}>{activeProjectPath}</div>}
+            {showAddProject && (
+              <div className="mt-2 flex flex-col gap-1.5">
+                <input className="field h-8 text-[11px]" placeholder="Project name (optional)" value={newProjectName} onChange={(e)=>setNewProjectName(e.target.value)} />
+                <div className="flex gap-1.5">
+                  <input className="field h-8 min-w-0 flex-1 font-mono text-[10.5px]" placeholder="Select a folder..." value={newProjectPath} onChange={(e)=>setNewProjectPath(e.target.value)} />
+                  <button type="button" className="btn btn-secondary h-8 px-2 text-[11px]" onClick={async () => { const p = await pickProjectFolder(); if (p) { setNewProjectPath(p); if (!newProjectName.trim()) setNewProjectName(p.split(/[\\/]/).filter(Boolean).pop() || 'Project'); } }}>Browse</button>
+                </div>
+                <button type="button" className="btn btn-primary h-8 text-[11px]" onClick={addProject} disabled={!newProjectPath.trim()}>Add project</button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -531,6 +662,15 @@ export default function Chat() {
                           border: '1px solid var(--border)',
                         }}
                       >
+                        {message.attachments && message.attachments.length > 0 && (
+                          <div className="mb-2 flex flex-wrap gap-2">
+                            {message.attachments.map((a, idx) => (
+                              <a key={idx} href={a.dataUrl} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border)' }} title={a.name}>
+                                <img src={a.dataUrl} alt={a.name} className="max-h-48 max-w-[260px] object-contain" style={{ display: 'block' }} />
+                              </a>
+                            ))}
+                          </div>
+                        )}
                         {message.content}
                       </div>
                     ) : (
@@ -587,33 +727,82 @@ export default function Chat() {
               boxShadow: 'var(--shadow-md)',
             }}
           >
-            <textarea
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  if (!(streaming || send.kind === 'sending')) onSubmit();
-                }
-              }}
-              rows={2}
-              aria-label="Message"
-              placeholder="Add a message..."
-              className="min-h-[56px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-[13px] leading-relaxed outline-none"
-              style={{ color: 'var(--text)' }}
-            />
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 px-4 pt-3">
+                {attachments.map((a) => (
+                  <div key={a.id} className="flex items-center gap-2 rounded-[10px] border px-2 py-1" style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }}>
+                    {a.dataUrl ? <img src={a.dataUrl} alt={a.name} className="h-8 w-8 rounded object-cover" /> : null}
+                    <span className="max-w-[160px] truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{a.name}</span>
+                    <button type="button" className="text-[10px]" style={{ color: 'var(--text-faint)' }} onClick={() => setAttachments((prev)=>prev.filter((x)=>x.id!==a.id))}>×</button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="relative">
+              {mentionOpen && mentionItems.length > 0 && (
+                <div className="absolute bottom-full left-4 z-20 mb-2 w-[min(420px,calc(100%-2rem))] rounded-[10px] border p-1 shadow-lg" style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)' }}>
+                  {mentionItems.map((item, idx) => (
+                    <button
+                      key={item}
+                      type="button"
+                      className="block w-full truncate rounded px-2 py-1.5 text-left text-[11px]"
+                      style={{ background: idx === mentionIndex ? 'var(--bg-hover)' : 'transparent', color: 'var(--text-muted)' }}
+                      onMouseDown={(e) => { e.preventDefault(); insertMention(item); }}
+                    >
+                      @{item}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <textarea
+                id="meldova-chat-input"
+                value={draft}
+                onChange={(event) => onDraftChange(event.target.value, event.target.selectionStart ?? event.target.value.length)}
+                onPaste={(event) => {
+                  const items = Array.from(event.clipboardData?.items || []);
+                  const imageFiles = items.filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter(Boolean) as File[];
+                  if (imageFiles.length > 0) {
+                    event.preventDefault();
+                    const dt = new DataTransfer();
+                    imageFiles.forEach((f) => dt.items.add(f));
+                    void addImages(dt.files);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (mentionOpen && mentionItems.length > 0) {
+                    if (event.key === 'ArrowDown') { event.preventDefault(); setMentionIndex((i)=>Math.min(i+1, mentionItems.length-1)); return; }
+                    if (event.key === 'ArrowUp') { event.preventDefault(); setMentionIndex((i)=>Math.max(i-1, 0)); return; }
+                    if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); const item = mentionItems[mentionIndex]; if (item) insertMention(item); return; }
+                    if (event.key === 'Escape') { setMentionOpen(false); return; }
+                  }
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    if (!(streaming || send.kind === 'sending')) onSubmit();
+                  }
+                }}
+                rows={2}
+                aria-label="Message"
+                placeholder="Add a message... Use @ to tag a project file"
+                className="min-h-[56px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-[13px] leading-relaxed outline-none"
+                style={{ color: 'var(--text)' }}
+              />
+            </div>
 
             <div className="flex items-end justify-between gap-3 px-3 pb-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <input ref={attachRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void addImages(e.target.files); e.target.value = ''; }} />
                 <button
                   type="button"
                   className="icon-btn h-8 w-8 shrink-0 rounded-full border"
                   style={{ borderColor: 'var(--border)', background: 'transparent', color: 'var(--text-muted)' }}
-                  title="More options"
-                  aria-label="More options"
-                  onClick={() => { /* reserved */ }}
+                  title="Attach image"
+                  aria-label="Attach image"
+                  onClick={() => attachRef.current?.click()}
                 >
-                  <PlusIcon size={14} />
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m21.44 11.05-9.19 9.19a6 6 0 1 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 1 1-2.83-2.83l8.49-8.48"/>
+                  </svg>
                 </button>
 
                 <label className="flex min-w-0 items-center">
@@ -663,6 +852,24 @@ export default function Chat() {
                   </select>
                 </label>
 
+                {pendingTool && (
+                  <div className="mr-2 rounded-[10px] border px-2 py-1 text-[10px]" style={{ borderColor: 'var(--warning)', color: 'var(--text-muted)' }}>
+                    <span className="mr-2">Approve: {pendingTool.summary}</span>
+                    <button className="mr-1 underline" onClick={async () => { const req=pendingTool; setPendingTool(null); try { const a=req.args||{}; let result:any=null; if(req.name==='run_command') result=await workspaceRunCommand(activeProjectPath,String(a.command||''),Number(a.timeoutMs||120000),Boolean(a.background)); else if(req.name==='write_file') result=await workspaceWriteFile({projectPath:activeProjectPath,path:String(a.path||''),content:String(a.content??'')}); else if(req.name==='edit_file') result=await workspaceEditFile({projectPath:activeProjectPath,path:String(a.path||''),oldString:String(a.oldString??''),newString:String(a.newString??''),replaceAll:Boolean(a.replaceAll)}); else if(req.name==='read_file') result=await workspaceReadFile(activeProjectPath,String(a.path||'.')); else if(req.name==='list_dir') result=await workspaceListDir(activeProjectPath,String(a.path||'.')); else if(req.name==='search') result=await workspaceSearch(activeProjectPath,String(a.query||''),Number(a.maxResults||100)); await agentToolResult({sessionId:req.sessionId,toolCallId:req.toolCallId,approved:true,result}); } catch(e:any){ await agentToolResult({sessionId:req.sessionId,toolCallId:req.toolCallId,approved:true,error:e?.message||String(e)}); } }}>Yes</button>
+                    <button className="underline" onClick={async () => { const req=pendingTool; setPendingTool(null); await agentToolResult({sessionId:req.sessionId,toolCallId:req.toolCallId,approved:false,error:'User denied'}).catch(()=>{}); }}>No</button>
+                  </div>
+                )}
+                <select
+                  className="h-8 rounded-full border px-2.5 text-[10.5px] bg-transparent"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-input)' }}
+                  value={chatMode}
+                  onChange={(e) => setChatMode(e.target.value as 'chat'|'build'|'plan')}
+                  title="Mode"
+                >
+                  <option value="chat">Chat</option>
+                  <option value="build">Build</option>
+                  <option value="plan">Plan</option>
+                </select>
                 <div className="flex items-center gap-1 rounded-full border px-1.5 h-8" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }} title="Reasoning effort">
                   <button
                     type="button"

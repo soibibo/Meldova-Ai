@@ -26,6 +26,7 @@ keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 dirs = "6"
+portable-pty = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = [

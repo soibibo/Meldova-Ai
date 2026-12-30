@@ -60,20 +60,20 @@ export const ROUTES: readonly RouteDef[] = [
     label: 'Build',
     hint: 'Agent that writes and runs a web app',
     phase: 2,
-    available: false,
+    available: true,
     icon: BuildIcon,
     path: 'build',
-    load: lazy(() => import('../routes/ComingSoon')),
+    load: lazy(() => import('../routes/Chat')),
   },
   {
     id: 'terminal',
     label: 'Terminal',
     hint: 'A real shell inside the project',
     phase: 2,
-    available: false,
+    available: true,
     icon: TerminalIcon,
     path: 'terminal',
-    load: lazy(() => import('../routes/ComingSoon')),
+    load: lazy(() => import('../routes/Terminal')),
   },
   {
     id: 'git',
@@ -154,7 +154,7 @@ export function routeById(id: string | undefined): RouteDef | undefined {
 }
 
 export const RAIL_GROUPS: readonly { title: string; ids: RouteId[] }[] = [
-  { title: 'Create', ids: ['chat', 'build', 'image', 'video', 'motion', 'pdf'] },
+  { title: 'Create', ids: ['chat', 'image', 'video', 'motion', 'pdf'] },
   { title: 'Work', ids: ['terminal', 'git', 'models'] },
   { title: 'App', ids: ['settings'] },
 ];

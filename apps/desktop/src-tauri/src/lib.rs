@@ -12,6 +12,8 @@ pub mod error;
 pub mod paths;
 pub mod platform;
 pub mod sidecar;
+pub mod workspace;
+pub mod pty;
 
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -23,6 +25,7 @@ use commands::AppState;
 use paths::AppPaths;
 use platform::secrets::SERVICE;
 use sidecar::{SidecarHandle, SupervisorConfig};
+use pty::PtyManager;
 
 fn now_ms() -> u128 {
     std::time::SystemTime::now()
@@ -142,6 +145,8 @@ pub fn run() {
                 sidecar: handle.clone(),
                 resource_dir,
                 handshaked,
+                pty: PtyManager::new(),
+                undo_stack: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             });
 
             // Watchdog: notice a dead sidecar and bring it back, with a cap on
@@ -199,6 +204,23 @@ pub fn run() {
             commands::conversations_get,
             commands::conversations_remove,
             commands::open_data_dir,
+            commands::workspace_read_file,
+            commands::workspace_list_dir,
+            commands::workspace_search,
+            commands::workspace_write_file,
+            commands::workspace_edit_file,
+            commands::workspace_run_command,
+            commands::workspace_checkpoint,
+            commands::workspace_undo,
+            commands::workspace_fetch_url,
+            commands::agent_start,
+            commands::agent_cancel,
+            commands::agent_tool_result,
+            commands::pty_create,
+            commands::pty_write,
+            commands::pty_resize,
+            commands::pty_kill,
+            commands::pick_project_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Meldova");

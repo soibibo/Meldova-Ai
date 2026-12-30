@@ -130,7 +130,7 @@ impl Running {
                 } else if let Some(method) = value.get("method").and_then(Value::as_str) {
                     // Stream frames are forwarded from the reader thread; by
                     // the time they appear here they are already delivered.
-                    if method.starts_with("stream.") {
+                    if method.starts_with("stream.") || method.starts_with("agent.") {
                         return;
                     }
                     tracing::debug!(
@@ -649,11 +649,11 @@ fn now_iso() -> String {
     format!("{}s-since-epoch", now.as_secs())
 }
 
-/// Parse a stdout line and return it only when it is a `stream.*` notification.
+/// Parse a stdout line and return it only when it is a stream/agent notification.
 fn stream_frame(line: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(line).ok()?;
     let method = value.get("method").and_then(Value::as_str)?;
-    if method.starts_with("stream.") && value.get("id").is_none() {
+    if (method.starts_with("stream.") || method.starts_with("agent.")) && value.get("id").is_none() {
         Some(value)
     } else {
         None

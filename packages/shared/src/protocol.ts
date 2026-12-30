@@ -148,6 +148,9 @@ export const SidecarMethods = {
   CONVERSATIONS_LIST: 'conversations.list',
   CONVERSATIONS_GET: 'conversations.get',
   CONVERSATIONS_REMOVE: 'conversations.remove',
+  AGENT_START: 'agent.start',
+  AGENT_CANCEL: 'agent.cancel',
+  AGENT_TOOL_RESULT: 'agent.tool_result',
 } as const;
 
 /**
@@ -164,6 +167,15 @@ export const StreamNotifications = {
   TOOL: 'stream.tool',
   FINISH: 'stream.finish',
   ERROR: 'stream.error',
+} as const;
+
+export const AgentNotifications = {
+  STATUS: 'agent.status',
+  DELTA: 'agent.delta',
+  TOOL_REQUEST: 'agent.tool_request',
+  TOOL_DONE: 'agent.tool_done',
+  FINISH: 'agent.finish',
+  ERROR: 'agent.error',
 } as const;
 
 export const ReasoningEffort = z.enum(['off', 'low', 'medium', 'high', 'max']);
@@ -256,3 +268,86 @@ export const StreamErrorParams = z.object({
   retryAfterMs: z.number().int().nonnegative().nullable(),
 });
 export type StreamErrorParams = z.infer<typeof StreamErrorParams>;
+
+
+export const AgentMode = z.enum(['ask', 'auto-edit', 'plan']);
+export type AgentMode = z.infer<typeof AgentMode>;
+
+export const AgentStartParams = z.object({
+  providerId: z.string().min(1).max(64),
+  model: z.string().min(1).max(200).optional(),
+  conversationId: z.string().min(1).max(64).optional(),
+  reasoning: ReasoningEffort.optional(),
+  projectPath: z.string().min(1).max(4000),
+  prompt: z.string().min(1).max(400_000),
+  mode: AgentMode.default('ask'),
+  apiKey: z.string().max(8192).optional(),
+  messages: z.array(z.object({
+    role: z.enum(['system', 'user', 'assistant']),
+    content: z.string().max(400_000),
+  })).optional(),
+});
+export type AgentStartParams = z.infer<typeof AgentStartParams>;
+
+export const AgentStartResult = z.object({
+  sessionId: z.string().min(1),
+  providerId: z.string(),
+  model: z.string(),
+  conversationId: z.string(),
+});
+export type AgentStartResult = z.infer<typeof AgentStartResult>;
+
+export const AgentToolName = z.enum([
+  'read_file', 'list_dir', 'search', 'edit_file', 'write_file', 'run_command', 'fetch_url'
+]);
+export type AgentToolName = z.infer<typeof AgentToolName>;
+
+export const AgentToolRequestParams = z.object({
+  sessionId: z.string(),
+  toolCallId: z.string(),
+  name: AgentToolName,
+  args: z.record(z.string(), z.unknown()),
+  /** Human-readable summary for approval UI. */
+  summary: z.string(),
+  /** Whether this tool requires approval in current mode. */
+  requiresApproval: z.boolean(),
+});
+export type AgentToolRequestParams = z.infer<typeof AgentToolRequestParams>;
+
+export const AgentToolResultParams = z.object({
+  sessionId: z.string().min(1),
+  toolCallId: z.string().min(1),
+  approved: z.boolean(),
+  result: z.unknown().optional(),
+  error: z.string().max(20_000).optional(),
+});
+export type AgentToolResultParams = z.infer<typeof AgentToolResultParams>;
+
+export const AgentDeltaParams = z.object({
+  sessionId: z.string(),
+  text: z.string(),
+});
+export type AgentDeltaParams = z.infer<typeof AgentDeltaParams>;
+
+export const AgentStatusParams = z.object({
+  sessionId: z.string(),
+  state: z.enum(['thinking', 'tool', 'waiting_approval', 'done', 'error', 'cancelled']),
+  message: z.string().optional(),
+  step: z.number().int().nonnegative().optional(),
+});
+export type AgentStatusParams = z.infer<typeof AgentStatusParams>;
+
+export const AgentFinishParams = z.object({
+  sessionId: z.string(),
+  conversationId: z.string(),
+  cancelled: z.boolean(),
+  finishReason: z.string().nullable(),
+});
+export type AgentFinishParams = z.infer<typeof AgentFinishParams>;
+
+export const AgentErrorParams = z.object({
+  sessionId: z.string(),
+  code: z.string(),
+  message: z.string(),
+});
+export type AgentErrorParams = z.infer<typeof AgentErrorParams>;

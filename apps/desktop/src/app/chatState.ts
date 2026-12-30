@@ -6,10 +6,17 @@
  * backend or timers. The component only renders what this produces.
  */
 
+export interface ChatAttachment {
+  name: string;
+  dataUrl: string;
+  type: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
   /** True while deltas are still arriving for this message. */
   streaming: boolean;
   /** Set when the turn that produced it failed. */
@@ -25,7 +32,8 @@ export interface ChatState {
 
 export type ChatAction =
   | { type: 'reset'; messages: ChatMessage[] }
-  | { type: 'send'; id: string; text: string }
+  | { type: 'append'; message: ChatMessage }
+  | { type: 'send'; id: string; text: string; attachments?: ChatAttachment[] }
   | { type: 'started'; streamId: string; assistantId: string }
   | { type: 'bind'; streamId: string }
   | { type: 'delta'; streamId: string; text: string }
@@ -53,6 +61,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case 'reset':
       return { messages: action.messages, activeStreamId: null };
+    case 'append':
+      return { ...state, messages: [...state.messages, action.message] };
 
     case 'send':
       // A new turn starts with the user message and an empty assistant bubble.
@@ -60,7 +70,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         activeStreamId: null,
         messages: [
           ...state.messages,
-          { id: action.id, role: 'user', content: action.text, streaming: false, error: null, cancelled: false },
+          { id: action.id, role: 'user', content: action.text, attachments: action.attachments, streaming: false, error: null, cancelled: false },
         ],
       };
 
