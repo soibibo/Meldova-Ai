@@ -33,6 +33,7 @@ export interface StreamOptions {
   signal: AbortSignal;
   temperature?: number;
   maxTokens?: number;
+  reasoning?: 'off' | 'low' | 'medium' | 'high' | 'max';
 }
 
 export interface UsageSummary {

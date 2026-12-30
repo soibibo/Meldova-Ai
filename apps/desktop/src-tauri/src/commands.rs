@@ -400,6 +400,7 @@ pub struct ChatStartRequest {
     pub provider_id: String,
     pub model: Option<String>,
     pub conversation_id: Option<String>,
+    pub reasoning: Option<String>,
     pub messages: Vec<ChatMessageInput>,
 }
 
@@ -415,6 +416,9 @@ pub async fn chat_start(state: State<'_, AppState>, req: ChatStartRequest) -> Ap
     }
     if let Some(conversation_id) = req.conversation_id.filter(|c| !c.trim().is_empty()) {
         params["conversationId"] = json!(conversation_id);
+    }
+    if let Some(reasoning) = req.reasoning.filter(|r| !r.trim().is_empty()) {
+        params["reasoning"] = json!(reasoning);
     }
     if let Some(key) = api_key {
         params["apiKey"] = json!(key);

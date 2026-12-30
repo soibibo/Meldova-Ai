@@ -171,6 +171,15 @@ export class SdkAdapter implements ProviderAdapter {
       tools: this.#config.tools,
     });
 
+    const reasoning = options.reasoning && options.reasoning !== 'off' ? options.reasoning : undefined;
+    const providerOptions = reasoning
+      ? ({
+          openai: { reasoningEffort: reasoning },
+          anthropic: { thinking: { type: 'enabled', budgetTokens: reasoning === 'max' ? 16000 : reasoning === 'high' ? 8000 : reasoning === 'medium' ? 4000 : 1024 } },
+          google: { thinkingConfig: { thinkingBudget: reasoning === 'max' ? 8192 : reasoning === 'high' ? 4096 : reasoning === 'medium' ? 2048 : 1024 } },
+        } as any)
+      : undefined;
+
     const result = streamText({
       model,
       messages: options.messages.map((message) => ({
@@ -180,6 +189,7 @@ export class SdkAdapter implements ProviderAdapter {
       abortSignal: options.signal,
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(options.maxTokens !== undefined ? { maxOutputTokens: options.maxTokens } : {}),
+      ...(providerOptions ? { providerOptions } : {}),
       // Surface provider failures as thrown errors we can classify, rather than
       // silent retries that make a broken key look like a slow provider.
       maxRetries: 0,

@@ -25,19 +25,88 @@ const SUGGESTIONS = [
   'Write a quick script',
 ];
 
+const LAST_PROVIDER_KEY = 'meldova.chat.providerId';
+const LAST_MODEL_KEY = 'meldova.chat.model';
+const MODELS_BY_PROVIDER_KEY = 'meldova.chat.modelsByProvider';
+
+function readStored(key: string): string {
+  try { return localStorage.getItem(key) ?? ''; } catch { return ''; }
+}
+function writeStored(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch { /* ignore */ }
+}
+function readModelMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(MODELS_BY_PROVIDER_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch { return {}; }
+}
+function writeModelForProvider(provider: string, modelValue: string) {
+  if (!provider) return;
+  try {
+    const map = readModelMap();
+    if (modelValue) map[provider] = modelValue;
+    else delete map[provider];
+    localStorage.setItem(MODELS_BY_PROVIDER_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+}
+function readModelForProvider(provider: string): string {
+  if (!provider) return '';
+  return readModelMap()[provider] ?? '';
+}
+
 export default function Chat() {
   const [state, dispatch] = useReducer(chatReducer, emptyChat);
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [models, setModels] = useState<ModelSummary[]>([]);
-  const [providerId, setProviderId] = useState<string>('');
-  const [model, setModel] = useState<string>('');
+  const [providerId, setProviderId] = useState<string>(() => readStored(LAST_PROVIDER_KEY));
+  const [model, setModel] = useState<string>(() => readStored(LAST_MODEL_KEY));
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [send, setSend] = useState<SendState>({ kind: 'idle' });
   const [error, setError] = useState<string | null>(null);
+  const [reasoning, setReasoning] = useState<'off' | 'low' | 'medium' | 'high' | 'max'>(() => {
+    try {
+      const v = localStorage.getItem('meldova.chat.reasoning');
+      if (v === 'low' || v === 'medium' || v === 'high' || v === 'max' || v === 'off') return v;
+    } catch {}
+    return 'off';
+  });
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('meldova.chat.sidebarOpen') !== '0'; } catch { return true; }
+  });
+  const [activeProjectName, setActiveProjectName] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const load = () => {
+      try {
+        const raw = localStorage.getItem('meldova.projects');
+        const projects = raw ? JSON.parse(raw) : [];
+        const activeId = localStorage.getItem('meldova.activeProject') || '';
+        const p = Array.isArray(projects) ? projects.find((x: any) => x && x.id === activeId) : null;
+        setActiveProjectName((p && (p.name || p.path)) || '');
+      } catch { setActiveProjectName(''); }
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem('meldova.chat.sidebarOpen', sidebarOpen ? '1' : '0'); } catch { /* ignore */ }
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    try { localStorage.setItem('meldova.chat.reasoning', reasoning); } catch { /* ignore */ }
+  }, [reasoning]);
 
   const streaming = send.kind === 'streaming';
 
@@ -89,7 +158,12 @@ export default function Chat() {
       .then((list) => {
         const enabled = list.filter((provider) => provider.enabled);
         setProviders(enabled);
-        setProviderId((current) => current || (enabled[0]?.id ?? ''));
+        setProviderId((current) => {
+          if (current && enabled.some((p) => p.id === current)) return current;
+          const stored = readStored(LAST_PROVIDER_KEY);
+          if (stored && enabled.some((p) => p.id === stored)) return stored;
+          return enabled[0]?.id ?? '';
+        });
       })
       .catch((err) => setError(toIpcError(err).message));
   }, [refreshConversations]);
@@ -98,21 +172,37 @@ export default function Chat() {
   // still type a model id.
   useEffect(() => {
     if (!providerId) return;
+    writeStored(LAST_PROVIDER_KEY, providerId);
     let cancelled = false;
     ipc
       .modelsList(providerId)
       .then((list) => {
         if (cancelled) return;
         setModels(list);
-        setModel((current) => current || (list[0]?.id ?? ''));
+        setModel((current) => {
+          if (current) return current;
+          const remembered = readModelForProvider(providerId);
+          if (remembered) return remembered;
+          return list[0]?.id ?? '';
+        });
       })
       .catch(() => {
-        if (!cancelled) setModels([]);
+        if (cancelled) return;
+        setModels([]);
+        setModel((current) => current || readModelForProvider(providerId));
       });
     return () => {
       cancelled = true;
     };
   }, [providerId]);
+
+  useEffect(() => {
+    if (model) writeStored(LAST_MODEL_KEY, model);
+  }, [model]);
+
+  useEffect(() => {
+    if (providerId && model) writeModelForProvider(providerId, model);
+  }, [providerId, model]);
 
   // Keep the newest message in view without fighting a user who scrolled up.
   useEffect(() => {
@@ -182,6 +272,7 @@ export default function Chat() {
         providerId,
         model: model || null,
         conversationId,
+        reasoning,
         // Prior turns give the model context; the shell supplies the key.
         messages: [...baseMessages, { role: 'user', content: trimmed }],
       };
@@ -200,7 +291,7 @@ export default function Chat() {
         setSend({ kind: 'idle' });
       }
     },
-    [conversationId, model, providerId, refreshConversations],
+    [conversationId, model, providerId, reasoning, refreshConversations],
   );
 
   const history = useMemo(
@@ -242,6 +333,8 @@ export default function Chat() {
 
   return (
     <section className="flex h-full min-h-0 flex-1 overflow-hidden" aria-label="Chat">
+      <div className="relative flex min-h-0 shrink-0">
+      {sidebarOpen && (
       <aside
         className="flex min-h-0 w-[264px] shrink-0 flex-col border-r"
         style={{
@@ -255,6 +348,7 @@ export default function Chat() {
             <span className="section-label">Conversations</span>
             <span className="mt-1 text-[11px]" style={{ color: 'var(--text-faint)' }}>
               {conversations.length} {conversations.length === 1 ? 'thread' : 'threads'}
+              {activeProjectName ? ` · ${activeProjectName}` : ''}
             </span>
           </div>
           <button
@@ -342,68 +436,29 @@ export default function Chat() {
           )}
         </div>
       </aside>
+      )}
+
+        {!sidebarOpen && <div className="h-full w-[10px] border-r" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-elevated) 35%, transparent)' }} />}
+        <button
+          type="button"
+          aria-label={sidebarOpen ? 'Collapse conversations panel' : 'Expand conversations panel'}
+          title={sidebarOpen ? 'Collapse panel' : 'Expand panel'}
+          onClick={() => setSidebarOpen((v) => !v)}
+          className="absolute top-1/2 z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border shadow-sm transition-colors hover:bg-[var(--bg-hover)]"
+          style={{
+            left: '100%',
+            borderColor: 'var(--border-strong)',
+            background: 'var(--bg-panel)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {sidebarOpen ? <path d="m15 18-6-6 6-6" /> : <path d="m9 18 6-6-6-6" />}
+          </svg>
+        </button>
+      </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header
-          className="flex items-center gap-3 border-b px-4 py-3"
-          style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg) 55%, transparent)' }}
-        >
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 text-[10.5px] uppercase tracking-[0.08em]" style={{ color: 'var(--text-faint)' }}>
-              <span className="hidden lg:inline">Provider</span>
-              <select
-                aria-label="Provider"
-                value={providerId}
-                onChange={(event) => {
-                  setProviderId(event.target.value);
-                  setModel('');
-                }}
-                className="field field-select h-[34px] min-w-[150px] text-[12px]"
-              >
-                {providers.length === 0 && <option value="">No providers</option>}
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="flex items-center gap-2 text-[10.5px] uppercase tracking-[0.08em]" style={{ color: 'var(--text-faint)' }}>
-              <span className="hidden lg:inline">Model</span>
-              <input
-                aria-label="Model"
-                list="meldova-models"
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-                placeholder="Model ID"
-                spellCheck={false}
-                className="field h-[34px] w-[220px] font-mono text-[12px]"
-              />
-              <datalist id="meldova-models">
-                {models.map((entry) => (
-                  <option key={entry.id} value={entry.id} />
-                ))}
-              </datalist>
-            </label>
-          </div>
-
-          <div className="flex-1" />
-
-          <div className="flex items-center gap-2">
-            {streaming && (
-              <button type="button" onClick={stop} className="btn btn-danger h-[34px] px-3">
-                Stop
-              </button>
-            )}
-            {!streaming && state.messages.length > 0 && (
-              <button type="button" onClick={retry} className="btn btn-ghost h-[34px] px-3">
-                <RestartIcon size={13} />
-                Retry
-              </button>
-            )}
-          </div>
-        </header>
 
         {error && (
           <div
@@ -459,82 +514,54 @@ export default function Chat() {
               </div>
             </div>
           ) : (
-            <div className="mx-auto flex max-w-[820px] flex-col gap-5">
+            <div className="mx-auto flex max-w-[820px] flex-col gap-6">
               {state.messages.map((message) => {
                 const isUser = message.role === 'user';
                 return (
                   <article
                     key={message.id}
-                    className={cn('flex flex-col gap-2 fade-rise', isUser ? 'items-end' : 'items-start')}
+                    className={cn('flex flex-col fade-rise', isUser ? 'items-end' : 'items-start')}
                   >
-                    <div className="flex items-center gap-2 px-1">
-                      <span
-                        className="inline-flex h-[7px] w-[7px] rounded-full"
-                        style={{
-                          background: isUser ? 'var(--text-faint)' : 'var(--accent)',
-                          boxShadow: isUser ? 'none' : '0 0 0 3px var(--accent-soft)',
-                        }}
-                        aria-hidden="true"
-                      />
-                      <span
-                        className="text-[10px] font-semibold uppercase tracking-[0.12em]"
-                        style={{ color: 'var(--text-faint)' }}
-                      >
-                        {isUser ? 'You' : 'Assistant'}
-                        {message.cancelled && <span style={{ color: 'var(--warn)' }}> · Stopped</span>}
-                      </span>
-                    </div>
-                    <div
-                      className={cn(
-                        'max-w-[min(88%,760px)] rounded-[16px] border px-4 py-3 text-[13px] leading-relaxed',
-                        isUser ? 'selectable whitespace-pre-wrap' : 'w-full',
-                      )}
-                      style={{
-                        borderColor: isUser
-                          ? 'color-mix(in srgb, var(--accent) 18%, var(--border))'
-                          : 'var(--border)',
-                        background: isUser
-                          ? 'linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elevated)) 0%, var(--bg-elevated) 100%)'
-                          : 'linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-elevated) 100%)',
-                        color: 'var(--text)',
-                        boxShadow: 'var(--shadow-sm)',
-                        borderTopRightRadius: isUser ? 6 : 16,
-                        borderTopLeftRadius: isUser ? 16 : 6,
-                      }}
-                    >
-                      {message.content ? (
-                        // A user's own words stay verbatim: typing `**hi**` keeps
-                        // the asterisks. Only assistant output is parsed.
-                        isUser ? (
-                          message.content
-                        ) : (
-                          <MarkdownView text={message.content} />
-                        )
-                      ) : (
-                        message.streaming ? (
-                          <span style={{ color: 'var(--text-faint)' }}>Thinking...</span>
-                        ) : null
-                      )}
-                      {message.streaming && message.content && (
-                        <span
-                          aria-hidden="true"
-                          className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-[2px] align-middle"
-                          style={{ background: 'var(--accent)' }}
-                        />
-                      )}
-                    </div>
-                    {message.error && (
+                    {isUser ? (
                       <div
-                        className="flex max-w-[min(88%,760px)] items-start gap-2 rounded-[10px] border px-3 py-2 text-[11.5px]"
-                        style={{ color: 'var(--danger)', borderColor: 'color-mix(in srgb, var(--danger) 22%, transparent)', background: 'var(--danger-soft)' }}
+                        className="max-w-[min(85%,720px)] rounded-[20px] px-4 py-2.5 text-[13px] leading-relaxed selectable whitespace-pre-wrap"
+                        style={{
+                          background: 'var(--bg-hover)',
+                          color: 'var(--text)',
+                          border: '1px solid var(--border)',
+                        }}
                       >
-                        <span className="mt-0.5 shrink-0">
-                          <AlertIcon size={12} />
-                        </span>
-                        <span>
-                          {message.error.message}
-                          {message.error.retryAfterMs !== null && ` Try again in ~${Math.ceil(message.error.retryAfterMs / 1000)}s.`}
-                        </span>
+                        {message.content}
+                      </div>
+                    ) : (
+                      <div className="w-full min-w-0 px-1 text-[13px] leading-relaxed" style={{ color: 'var(--text)' }}>
+                        {message.content ? (
+                          <MarkdownView text={message.content} />
+                        ) : (
+                          message.streaming ? <span style={{ color: 'var(--text-faint)' }}>Thinking...</span> : null
+                        )}
+                        {message.streaming && message.content && (
+                          <span
+                            aria-hidden="true"
+                            className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-[2px] align-middle"
+                            style={{ background: 'var(--accent)' }}
+                          />
+                        )}
+                        {message.cancelled && (
+                          <span className="ml-2 text-[11px]" style={{ color: 'var(--text-faint)' }}>Stopped</span>
+                        )}
+                        {message.error && (
+                          <div
+                            className="mt-3 flex items-start gap-2 rounded-[10px] border px-3 py-2 text-[11.5px]"
+                            style={{ color: 'var(--danger)', borderColor: 'color-mix(in srgb, var(--danger) 22%, transparent)', background: 'var(--danger-soft)' }}
+                          >
+                            <span className="mt-0.5 shrink-0"><AlertIcon size={12} /></span>
+                            <span>
+                              {message.error.message}
+                              {message.error.retryAfterMs !== null && ` Try again in ~${Math.ceil(message.error.retryAfterMs / 1000)}s.`}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </article>
@@ -545,15 +572,15 @@ export default function Chat() {
         </div>
 
         <form
-          className="border-t px-4 py-4"
-          style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg) 72%, transparent)' }}
+          className="px-4 pb-4 pt-2"
           onSubmit={(event) => {
             event.preventDefault();
+            if (streaming || send.kind === 'sending') { stop(); return; }
             onSubmit();
           }}
         >
           <div
-            className="mx-auto flex max-w-[820px] flex-col rounded-[18px] border transition-shadow duration-150"
+            className="mx-auto flex max-w-[820px] flex-col rounded-[24px] border"
             style={{
               borderColor: 'var(--border-strong)',
               background: 'linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-elevated) 100%)',
@@ -566,40 +593,142 @@ export default function Chat() {
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
-                  onSubmit();
+                  if (!(streaming || send.kind === 'sending')) onSubmit();
                 }
               }}
-              rows={3}
+              rows={2}
               aria-label="Message"
-              placeholder="Message the model..."
-              className="min-h-[84px] w-full resize-none bg-transparent px-4 py-3.5 text-[13px] leading-relaxed outline-none"
+              placeholder="Add a message..."
+              className="min-h-[56px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-[13px] leading-relaxed outline-none"
               style={{ color: 'var(--text)' }}
             />
-            <div
-              className="flex items-center justify-between gap-3 border-t px-3 py-2.5"
-              style={{ borderColor: 'var(--border)' }}
-            >
-              <div className="flex min-w-0 items-center gap-2 text-[10.5px]" style={{ color: 'var(--text-faint)' }}>
-                <span className="truncate">
-                  {send.kind === 'sending' ? 'Sending...' : 'Enter to send · Shift+Enter for a new line'}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="hidden text-[10.5px] sm:inline" style={{ color: 'var(--text-faint)' }}>
-                  {providerId ? 'Key stays on this machine' : 'No provider selected'}
-                </span>
+
+            <div className="flex items-end justify-between gap-3 px-3 pb-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <button
-                  type="submit"
-                  disabled={streaming || !draft.trim()}
-                  aria-label="Send message"
-                  className="btn btn-primary h-9 px-3.5"
-                  title="Send (Enter)"
+                  type="button"
+                  className="icon-btn h-8 w-8 shrink-0 rounded-full border"
+                  style={{ borderColor: 'var(--border)', background: 'transparent', color: 'var(--text-muted)' }}
+                  title="More options"
+                  aria-label="More options"
+                  onClick={() => { /* reserved */ }}
                 >
-                  <SendIcon size={14} />
-                  <span>Send</span>
+                  <PlusIcon size={14} />
                 </button>
+
+                <label className="flex min-w-0 items-center">
+                  <span className="sr-only">Model</span>
+                  <input
+                    aria-label="Model"
+                    list="meldova-models"
+                    value={model}
+                    onChange={(event) => setModel(event.target.value)}
+                    placeholder="Model"
+                    spellCheck={false}
+                    className="h-8 min-w-[140px] max-w-[240px] rounded-full border bg-transparent px-3 font-mono text-[11.5px] outline-none"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                  />
+                  <datalist id="meldova-models">
+                    {models.map((entry) => (
+                      <option key={entry.id} value={entry.id} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="flex min-w-0 items-center">
+                  <span className="sr-only">Provider</span>
+                  <select
+                    aria-label="Provider"
+                    value={providerId}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setProviderId(next);
+                      setModel(readModelForProvider(next));
+                    }}
+                    className="h-8 max-w-[180px] rounded-full border bg-transparent px-3 pr-7 text-[11.5px] outline-none"
+                    style={{
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-muted)',
+                      appearance: 'none',
+                      backgroundImage: 'linear-gradient(45deg, transparent 50%, var(--text-faint) 50%), linear-gradient(135deg, var(--text-faint) 50%, transparent 50%)',
+                      backgroundPosition: 'calc(100% - 12px) 50%, calc(100% - 8px) 50%',
+                      backgroundSize: '4px 4px, 4px 4px',
+                      backgroundRepeat: 'no-repeat',
+                    }}
+                  >
+                    {providers.length === 0 && <option value="">No providers</option>}
+                    {providers.map((provider) => (
+                      <option key={provider.id} value={provider.id}>{provider.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="flex items-center gap-1 rounded-full border px-1.5 h-8" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }} title="Reasoning effort">
+                  <button
+                    type="button"
+                    className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--bg-hover)]"
+                    aria-label="Reduce reasoning"
+                    onClick={() => {
+                      const levels = ['off','low','medium','high','max'] as const;
+                      const i = levels.indexOf(reasoning);
+                      setReasoning(levels[Math.max(0, i - 1)] ?? 'off');
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M5 12h14"/></svg>
+                  </button>
+                  <span className="min-w-[52px] text-center text-[10.5px] capitalize">{reasoning === 'off' ? 'Reason' : reasoning}</span>
+                  <button
+                    type="button"
+                    className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--bg-hover)]"
+                    aria-label="Increase reasoning"
+                    onClick={() => {
+                      const levels = ['off','low','medium','high','max'] as const;
+                      const i = levels.indexOf(reasoning);
+                      setReasoning(levels[Math.min(levels.length - 1, i + 1)] ?? 'max');
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                </div>
+
+                {!streaming && send.kind !== 'sending' && state.messages.length > 0 && (
+                  <button type="button" onClick={retry} className="h-8 rounded-full px-2 text-[11px] transition-colors hover:bg-[var(--bg-hover)]" style={{ color: 'var(--text-faint)' }} title="Retry last message">
+                    Retry
+                  </button>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {streaming || send.kind === 'sending' ? (
+                  <button
+                    type="button"
+                    onClick={stop}
+                    aria-label="Stop generating"
+                    className="flex h-10 w-10 items-center justify-center rounded-[12px] border transition-colors"
+                    style={{ borderColor: 'var(--border-strong)', background: 'var(--text)', color: 'var(--bg)' }}
+                    title="Stop"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!draft.trim()}
+                    aria-label="Send message"
+                    className="flex h-10 w-10 items-center justify-center rounded-[12px] border transition-all disabled:opacity-40"
+                    style={{ borderColor: 'var(--border-strong)', background: 'var(--text)', color: 'var(--bg)' }}
+                    title="Send (Enter)"
+                  >
+                    <SendIcon size={15} />
+                  </button>
+                )}
               </div>
             </div>
+          </div>
+
+          <div className="mx-auto mt-2 flex max-w-[820px] items-center justify-between gap-3 px-2 text-[10.5px]" style={{ color: 'var(--text-faint)' }}>
+            <span>{send.kind === 'sending' ? 'Sending...' : streaming ? 'Generating response...' : 'Enter to send / Shift+Enter for a new line'}</span>
+            <span>{providerId ? 'Key stays on this machine' : 'No provider selected'}</span>
           </div>
         </form>
       </div>

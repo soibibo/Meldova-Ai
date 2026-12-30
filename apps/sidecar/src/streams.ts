@@ -151,6 +151,7 @@ export class StreamRegistry {
         model,
         messages: params.messages,
         signal: stream.controller.signal,
+        reasoning: params.reasoning,
       });
 
       let buffer = '';

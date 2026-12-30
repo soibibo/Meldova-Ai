@@ -166,12 +166,17 @@ export const StreamNotifications = {
   ERROR: 'stream.error',
 } as const;
 
+export const ReasoningEffort = z.enum(['off', 'low', 'medium', 'high', 'max']);
+export type ReasoningEffort = z.infer<typeof ReasoningEffort>;
+
 export const ChatStartParams = z.object({
   /** Provider record id from providers.list. */
   providerId: z.string().min(1).max(64),
   /** Model id; falls back to the provider's default when omitted. */
   model: z.string().min(1).max(200).optional(),
   conversationId: z.string().min(1).max(64).optional(),
+  /** Reasoning effort hint for providers that support it. */
+  reasoning: ReasoningEffort.optional(),
   /**
    * The key for this turn, supplied by the shell from Credential Manager.
    * Held in memory for the turn only: never stored, never logged.

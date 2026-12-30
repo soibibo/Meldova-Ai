@@ -124,6 +124,7 @@ export interface ChatStartRequest {
   providerId: string;
   model: string | null;
   conversationId: string | null;
+  reasoning?: 'off' | 'low' | 'medium' | 'high' | 'max';
   messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
 }
 

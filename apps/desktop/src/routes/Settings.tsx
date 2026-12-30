@@ -7,11 +7,12 @@ import { describeStatus } from '../components/TopBar';
 import { CheckIcon, CopyIcon, FolderIcon, MonitorIcon, MoonIcon, RestartIcon, SunIcon } from '../components/icons';
 import Providers from '../components/Providers';
 
-type Tab = 'appearance' | 'providers' | 'diagnostics';
+type Tab = 'appearance' | 'providers' | 'workspace' | 'diagnostics';
 
 const SECTIONS: { id: Tab; label: string; hint: string }[] = [
   { id: 'appearance', label: 'Appearance', hint: 'Theme and display' },
   { id: 'providers', label: 'Providers', hint: 'API endpoints and keys' },
+  { id: 'workspace', label: 'Workspace', hint: 'Local projects' },
   { id: 'diagnostics', label: 'Diagnostics', hint: 'Sidecar and storage' },
 ];
 
@@ -67,6 +68,7 @@ export default function Settings() {
           </header>
           {tab === 'appearance' && <Appearance mode={themeMode} setTheme={setTheme} />}
           {tab === 'providers' && <Providers />}
+          {tab === 'workspace' && <WorkspaceSettings />}
           {tab === 'diagnostics' && (
             <Diagnostics sidecar={sidecar} sidecarError={sidecarError} restartSidecar={restartSidecar} />
           )}
@@ -324,3 +326,98 @@ function Diagnostics({
   );
 }
 
+
+
+type ProjectEntry = { id: string; name: string; path: string; addedAt: string };
+
+function loadProjects(): ProjectEntry[] {
+  try {
+    const raw = localStorage.getItem('meldova.projects');
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((p) => p && typeof p.path === 'string') : [];
+  } catch { return []; }
+}
+function saveProjects(items: ProjectEntry[]) {
+  try { localStorage.setItem('meldova.projects', JSON.stringify(items)); } catch {}
+}
+function loadActiveProject(): string {
+  try { return localStorage.getItem('meldova.activeProject') ?? ''; } catch { return ''; }
+}
+function saveActiveProject(id: string) {
+  try {
+    if (id) localStorage.setItem('meldova.activeProject', id);
+    else localStorage.removeItem('meldova.activeProject');
+  } catch {}
+}
+
+function WorkspaceSettings() {
+  const [projects, setProjects] = useState<ProjectEntry[]>(() => loadProjects());
+  const [activeId, setActiveId] = useState<string>(() => loadActiveProject());
+  const [name, setName] = useState('');
+  const [path, setPath] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => { saveProjects(projects); }, [projects]);
+  useEffect(() => { saveActiveProject(activeId); }, [activeId]);
+
+  const add = () => {
+    const trimmedPath = path.trim();
+    if (!trimmedPath) { setErr('Project path is required.'); return; }
+    const entry: ProjectEntry = {
+      id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: name.trim() || trimmedPath.split(/[/\\]/).filter(Boolean).pop() || 'Project',
+      path: trimmedPath,
+      addedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [entry, ...prev.filter((p) => p.path !== entry.path)]);
+    setActiveId(entry.id);
+    setName('');
+    setPath('');
+    setErr(null);
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card title="Local projects" description="Add your own local project folders. The active project is remembered on this device.">
+        <div className="flex flex-col gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5">
+              <span className="section-label">Project name (optional)</span>
+              <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="My project" />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="section-label">Folder path</span>
+              <input className="field font-mono text-[11.5px]" value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\Users\you\projects\my-app" />
+            </label>
+          </div>
+          {err && <p className="m-0 text-[12px]" style={{ color: 'var(--danger)' }}>{err}</p>}
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn btn-primary h-9" onClick={add}>Add project</button>
+            <span className="text-[11.5px]" style={{ color: 'var(--text-faint)' }}>Use a local folder path from this machine.</span>
+          </div>
+        </div>
+      </Card>
+
+      <Card title="Saved projects" description={projects.length ? 'Select the active project or remove one.' : 'No projects added yet.'}>
+        <div className="flex flex-col gap-2">
+          {projects.map((project) => {
+            const active = project.id === activeId;
+            return (
+              <div key={project.id} className="flex items-center gap-3 rounded-[12px] border px-3 py-3" style={{ borderColor: active ? 'color-mix(in srgb, var(--accent) 30%, var(--border))' : 'var(--border)', background: active ? 'var(--accent-soft)' : 'var(--bg-input)' }}>
+                <button type="button" className="flex min-w-0 flex-1 flex-col text-left" onClick={() => setActiveId(project.id)} title="Set as active project">
+                  <span className="truncate text-[13px] font-medium" style={{ color: 'var(--text)' }}>{project.name}</span>
+                  <span className="truncate font-mono text-[11px]" style={{ color: 'var(--text-faint)' }}>{project.path}</span>
+                </button>
+                {active && <span className="badge badge-accent">Active</span>}
+                <button type="button" className="btn btn-ghost h-8 px-2.5" onClick={() => {
+                  setProjects((prev) => prev.filter((p) => p.id !== project.id));
+                  if (activeId === project.id) setActiveId('');
+                }}>Remove</button>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    </div>
+  );
+}

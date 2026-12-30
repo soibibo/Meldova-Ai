@@ -138,7 +138,6 @@ export const TopBar = memo(function TopBar({
         <kbd className="kbd ml-1 hidden md:inline-flex">Ctrl K</kbd>
       </button>
 
-      <StatusPill status={status} error={statusError} />
 
       <button
         type="button"
