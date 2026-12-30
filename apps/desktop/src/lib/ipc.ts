@@ -41,6 +41,7 @@ export const Command = {
   providerSave: 'provider_save',
   providerRemove: 'provider_remove',
   providerSetKey: 'provider_set_key',
+  providerTestConnection: 'provider_test_connection',
   chatStart: 'chat_start',
   chatCancel: 'chat_cancel',
   modelsList: 'models_list',
@@ -110,6 +111,7 @@ export interface IpcBackend {
   [Command.providerSave](req: ProviderSaveRequest): Promise<ProviderConfig>;
   [Command.providerRemove](id: string): Promise<{ removed: boolean }>;
   [Command.providerSetKey](req: ProviderKeyRequest): Promise<ProviderConfig>;
+  [Command.providerTestConnection](req: ProviderTestConnectionRequest): Promise<ProviderTestConnectionResult>;
   [Command.chatStart](req: ChatStartRequest): Promise<ChatStarted>;
   [Command.chatCancel](streamId: string): Promise<{ cancelled: boolean }>;
   [Command.modelsList](providerId: string): Promise<ModelSummary[]>;
@@ -175,6 +177,8 @@ export interface ProviderSaveRequest {
   baseUrl: string | null;
   defaultModel: string | null;
   enabled: boolean;
+  vision?: boolean;
+  tools?: boolean;
 }
 
 export interface ProviderKeyRequest {
@@ -182,6 +186,26 @@ export interface ProviderKeyRequest {
   /** A new key to store, or null to leave it alone. Empty string clears it. */
   value: string | null;
 }
+
+export interface ProviderTestConnectionRequest {
+  /** Saved provider id, used to fall back to a stored key. */
+  id: string | null;
+  kind: ProviderKind;
+  baseUrl: string | null;
+  defaultModel: string | null;
+  /** Key typed into the form for this probe only; never stored. */
+  apiKey: string | null;
+}
+
+export interface ProviderTestConnectionResult {
+  success: boolean;
+  message: string;
+}
+
+const ProviderTestConnectionResultSchema = z.object({
+  success: z.boolean(),
+  message: z.string(),
+});
 
 const ProviderSchema = z.object({
   id: z.string(),
@@ -278,6 +302,10 @@ function tauriBackend(): IpcBackend {
     [Command.providerRemove]: (id) => invoke(Command.providerRemove, { id }),
     [Command.providerSetKey]: async (req) =>
       parseProvider(await invoke(Command.providerSetKey, { req })),
+    [Command.providerTestConnection]: async (req) =>
+      ProviderTestConnectionResultSchema.parse(
+        await invoke(Command.providerTestConnection, { req }),
+      ),
     [Command.chatStart]: async (req) => {
       const started = await invoke<{
         streamId: string;
@@ -336,8 +364,8 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
       ...req,
       hasKey: previous?.hasKey ?? false,
       builtin: BUILTIN_PROVIDER_IDS.has(req.id),
-      vision: previous?.vision ?? true,
-      tools: previous?.tools ?? false,
+      vision: req.vision ?? previous?.vision ?? true,
+      tools: req.tools ?? previous?.tools ?? false,
       createdAt: previous?.createdAt ?? '2026-01-01T00:00:00.000Z',
     };
     providers.set(req.id, next);
@@ -500,6 +528,10 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
       providers.set(req.id, next);
       return next;
     },
+    [Command.providerTestConnection]: async (req) => {
+      const model = req.defaultModel?.trim() || providers.get(req.id ?? '')?.defaultModel || 'mock-model';
+      return { success: true, message: `Connected: ${model} streamed a reply.` };
+    },
     [Command.modelsList]: async (providerId) => {
       const provider = providers.get(providerId);
       const model = provider?.defaultModel ?? 'mock-model';
@@ -537,6 +569,23 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
  */
 let mockStreamSink: ((listener: (event: StreamEvent) => void) => () => void) | null = null;
 
+function normalizeStreamEvent(payload: unknown): StreamEvent | null {
+  const direct = StreamEventSchema.safeParse(payload);
+  if (direct.success) return direct.data;
+
+  // Real Tauri frames are raw JSON-RPC notifications:
+  // { jsonrpc, method: "stream.delta"|"stream.finish"|"stream.error", params: {...} }
+  if (!payload || typeof payload !== 'object') return null;
+  const frame = payload as { method?: unknown; params?: unknown };
+  if (typeof frame.method !== 'string' || !frame.method.startsWith('stream.')) return null;
+  const type = frame.method.slice('stream.'.length);
+  const params = frame.params && typeof frame.params === 'object' ? (frame.params as Record<string, unknown>) : null;
+  if (!params) return null;
+
+  const normalized = StreamEventSchema.safeParse({ type, ...params });
+  return normalized.success ? normalized.data : null;
+}
+
 /**
  * Subscribe to stream frames. Under Tauri these arrive as `meldova://stream`
  * events; outside it, the mock backend feeds this through an in-memory set.
@@ -545,8 +594,8 @@ let mockStreamSink: ((listener: (event: StreamEvent) => void) => () => void) | n
 export async function subscribeStream(listener: (event: StreamEvent) => void): Promise<() => void> {
   if (isTauri()) {
     const unlisten = await listen<unknown>(STREAM_EVENT, (event) => {
-      const parsed = StreamEventSchema.safeParse(event.payload);
-      if (parsed.success) listener(parsed.data);
+      const normalized = normalizeStreamEvent(event.payload);
+      if (normalized) listener(normalized);
     });
     return unlisten;
   }
@@ -568,6 +617,8 @@ export const ipc = {
   providerSave: (req: ProviderSaveRequest) => getBackend()[Command.providerSave](req),
   providerRemove: (id: string) => getBackend()[Command.providerRemove](id),
   providerSetKey: (req: ProviderKeyRequest) => getBackend()[Command.providerSetKey](req),
+  providerTestConnection: (req: ProviderTestConnectionRequest) =>
+    getBackend()[Command.providerTestConnection](req),
   chatStart: (req: ChatStartRequest) => getBackend()[Command.chatStart](req),
   chatCancel: (streamId: string) => getBackend()[Command.chatCancel](streamId),
   modelsList: (providerId: string) => getBackend()[Command.modelsList](providerId),

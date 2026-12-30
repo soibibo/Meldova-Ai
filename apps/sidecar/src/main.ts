@@ -16,6 +16,7 @@ import {
   ModelsListParams,
   PROTOCOL_VERSION,
   ProviderUpsert,
+  ProvidersTestConnectionParams,
   RPC_ERRORS,
   SidecarMethods,
   StreamNotifications,
@@ -24,13 +25,15 @@ import {
 } from '@meldova/shared';
 import { RpcError, RpcTransport, type Handler } from './transport';
 import { createLogger, errorFields } from './log';
-import { addSecret } from './redact';
+import { addSecret, redactString } from './redact';
 import { openDatabase } from './storage/db';
 import { KeyValueStore } from './storage/kv';
 import { ProviderStore } from './storage/providers';
 import { ConversationStore } from './storage/conversations';
 import { StreamRegistry } from './streams';
 import { AdapterRegistry } from './providers/registry';
+import { SdkAdapter } from './providers/adapters';
+import type { StreamHandle } from './providers/types';
 
 const SIDECAR_VERSION = process.env.MELDOVA_SIDECAR_VERSION ?? '0.1.0';
 
@@ -302,6 +305,78 @@ const providersMarkKey: Handler = (raw) => {
   return providers().get(body.id);
 };
 
+/**
+ * Probe an endpoint with a tiny streaming turn so the user can confirm the
+ * base URL, key and model work before saving. The key exists only for this
+ * call; nothing is written to the database or a log.
+ */
+const providersTestConnection: Handler = async (raw) => {
+  const parsed = ProvidersTestConnectionParams.safeParse(raw);
+  if (!parsed.success) {
+    throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Invalid connection test request', parsed.error.issues);
+  }
+  const input = parsed.data;
+  if (input.apiKey) addSecret(input.apiKey);
+  if (input.kind === 'openai-compatible' && !input.baseUrl?.trim()) {
+    return { success: false, message: 'Enter a base URL, then test again.' };
+  }
+
+  const adapter = new SdkAdapter({
+    id: 'connection-test',
+    kind: input.kind,
+    label: 'Connection test',
+    baseUrl: input.baseUrl?.trim() || null,
+    defaultModel: input.defaultModel?.trim() || null,
+    apiKey: input.apiKey?.trim() || null,
+  });
+
+  let model = input.defaultModel?.trim() || null;
+  if (!model) {
+    try {
+      const list = await adapter.listModels();
+      model = list[0]?.id ?? null;
+    } catch {
+      model = null;
+    }
+  }
+  if (!model) {
+    return { success: false, message: 'Add a model id (or a default model), then test again.' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error('timeout')), 15_000);
+  let handle: StreamHandle | null = null;
+  try {
+    handle = await adapter.stream({
+      model,
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+      signal: controller.signal,
+    });
+    let received = false;
+    for await (const delta of handle.text) {
+      if (delta.trim()) {
+        received = true;
+        break;
+      }
+    }
+    controller.abort(new Error('probe complete'));
+    return received
+      ? { success: true, message: `Connected: ${model} streamed a reply.` }
+      : { success: false, message: 'The endpoint answered but streamed no text.' };
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const message = redactString(raw).trim().slice(0, 300);
+    return { success: false, message: message || 'Connection failed.' };
+  } finally {
+    clearTimeout(timeout);
+    try {
+      await handle?.close();
+    } catch {
+      // A probe has nothing to clean up beyond the abort.
+    }
+  }
+};
+
 export function createHandlers(): Map<string, Handler> {
   const handlers = new Map<string, Handler>();
   handlers.set(SidecarMethods.HANDSHAKE, handshake);
@@ -312,6 +387,7 @@ export function createHandlers(): Map<string, Handler> {
   handlers.set(SidecarMethods.PROVIDERS_UPSERT, providersUpsert);
   handlers.set(SidecarMethods.PROVIDERS_REMOVE, providersRemove);
   handlers.set(SidecarMethods.PROVIDERS_MARK_KEY, providersMarkKey);
+  handlers.set(SidecarMethods.PROVIDERS_TEST_CONNECTION, providersTestConnection);
   handlers.set(SidecarMethods.CHAT_START, chatStart);
   handlers.set(SidecarMethods.CHAT_CANCEL, chatCancel);
   handlers.set(SidecarMethods.MODELS_LIST, modelsList);

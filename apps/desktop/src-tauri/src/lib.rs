@@ -191,6 +191,7 @@ pub fn run() {
             commands::provider_save,
             commands::provider_remove,
             commands::provider_set_key,
+            commands::provider_test_connection,
             commands::chat_start,
             commands::chat_cancel,
             commands::models_list,

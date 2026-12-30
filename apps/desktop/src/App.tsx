@@ -38,10 +38,13 @@ export function App() {
   const Screen = route.load;
 
   return (
-    <div className="flex h-full w-full overflow-hidden">
+    <div
+      className="flex h-full w-full overflow-hidden"
+      style={{ background: 'var(--bg)' }}
+    >
       <Rail active={route.id} onNavigate={go} />
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="relative flex min-w-0 flex-1 flex-col">
         <TopBar
           route={route}
           status={sidecar.status}
@@ -54,14 +57,22 @@ export function App() {
         {routeState.unknown && (
           <div
             role="status"
-            className="border-b px-4 py-1.5 text-[12px]"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-elevated)' }}
+            className="mx-4 mt-3 flex items-center gap-2 rounded-[10px] border px-3 py-2 text-[12px]"
+            style={{
+              borderColor: 'var(--border)',
+              color: 'var(--text-muted)',
+              background: 'var(--bg-elevated)',
+            }}
           >
-            There is no screen called “{routeState.unknown}”, so you are on {route.label}.
+            <span style={{ color: 'var(--warn)' }}>Unknown route</span>
+            <span style={{ color: 'var(--text-faint)' }}>/</span>
+            <span>
+              No screen named <span className="font-mono text-[11px]">{routeState.unknown}</span>. Showing {route.label}.
+            </span>
           </div>
         )}
 
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <ShellProvider
             value={{
               themeMode: theme.mode,
@@ -93,8 +104,28 @@ export function App() {
 
 function Loading({ label }: { label: string }) {
   return (
-    <div role="status" className="flex h-full items-center justify-center text-[12.5px]" style={{ color: 'var(--text-faint)' }}>
-      Loading {label}...
+    <div
+      role="status"
+      className="flex h-full flex-col items-center justify-center gap-4 text-[12.5px] fade-rise"
+      style={{ color: 'var(--text-faint)' }}
+    >
+      <div className="relative flex h-10 w-10 items-center justify-center">
+        <span
+          className="absolute inset-0 animate-spin rounded-full border-2"
+          style={{ borderColor: 'var(--border)', borderTopColor: 'var(--accent)' }}
+          aria-hidden="true"
+        />
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ background: 'var(--accent-soft-strong)' }}
+          aria-hidden="true"
+        />
+      </div>
+      <div className="flex flex-col items-center gap-1">
+        <span style={{ color: 'var(--text-muted)' }}>Loading {label}</span>
+        <span className="text-[11px]">Preparing workspace</span>
+      </div>
     </div>
   );
 }
+

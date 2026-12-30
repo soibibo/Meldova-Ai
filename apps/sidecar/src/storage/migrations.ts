@@ -93,6 +93,14 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX approvals_decided_idx ON approvals(decided_at DESC);
     `,
   },
+  {
+    version: 2,
+    name: 'add-vision-tools-columns',
+    sql: `
+      ALTER TABLE providers ADD COLUMN vision INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE providers ADD COLUMN tools INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

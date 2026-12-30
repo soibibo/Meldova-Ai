@@ -306,6 +306,54 @@ pub async fn provider_set_key(
     .map_err(|err| AppError::Internal(err.to_string()))?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTestConnectionRequest {
+    /// Saved provider id, used to fall back to a key already in Credential Manager.
+    pub id: Option<String>,
+    pub kind: String,
+    pub base_url: Option<String>,
+    pub default_model: Option<String>,
+    /// The key typed into the form for this probe only; never stored.
+    pub api_key: Option<String>,
+}
+
+/// Probe an endpoint with a tiny streaming turn before the provider is saved.
+///
+/// A key typed into the form travels to the sidecar for this call only. When
+/// the form has no key but a stored one exists, the shell reads it from
+/// Credential Manager so the test matches what a chat turn would do.
+#[tauri::command]
+pub async fn provider_test_connection(
+    state: State<'_, AppState>,
+    req: ProviderTestConnectionRequest,
+) -> AppResult<Value> {
+    let api_key = req
+        .api_key
+        .filter(|key| !key.trim().is_empty())
+        .or_else(|| req.id.as_deref().and_then(provider_key));
+
+    let mut params = json!({
+        "kind": req.kind,
+        "baseUrl": req.base_url,
+        "defaultModel": req.default_model,
+    });
+    if let Some(key) = api_key {
+        params["apiKey"] = json!(key);
+    }
+
+    let handle = state.sidecar.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "providers.testConnection",
+            params,
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
+}
+
 #[tauri::command]
 pub fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let dir = state.paths.data_dir.clone();

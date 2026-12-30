@@ -75,6 +75,10 @@ export const ProviderUpsert = z
     baseUrl: BaseUrl.nullable(),
     defaultModel: z.string().trim().max(200).nullable(),
     enabled: z.boolean().default(true),
+    /** Vision capability, editable for openai-compatible endpoints. */
+    vision: z.boolean().default(true),
+    /** Tools capability, editable for compatible endpoints. */
+    tools: z.boolean().default(false),
   })
   .refine((p) => p.kind !== 'openai-compatible' || p.baseUrl !== null, {
     message: 'a compatible endpoint needs a base URL',

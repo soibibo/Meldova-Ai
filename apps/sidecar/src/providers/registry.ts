@@ -40,6 +40,8 @@ export class AdapterRegistry {
       baseUrl: provider.baseUrl,
       defaultModel: provider.defaultModel,
       apiKey,
+      vision: provider.vision,
+      tools: provider.tools,
     });
   }
 }

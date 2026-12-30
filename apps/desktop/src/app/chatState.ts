@@ -27,6 +27,7 @@ export type ChatAction =
   | { type: 'reset'; messages: ChatMessage[] }
   | { type: 'send'; id: string; text: string }
   | { type: 'started'; streamId: string; assistantId: string }
+  | { type: 'bind'; streamId: string }
   | { type: 'delta'; streamId: string; text: string }
   | { type: 'finish'; streamId: string; cancelled: boolean }
   | { type: 'error'; streamId: string; code: string; message: string; retryAfterMs: number | null }
@@ -40,6 +41,12 @@ function streamingIndex(state: ChatState): number {
     if (state.messages[i]?.streaming) return i;
   }
   return -1;
+}
+
+function canAcceptStream(state: ChatState, streamId: string): boolean {
+  if (state.activeStreamId === null) return true;
+  if (state.activeStreamId === 'pending') return true;
+  return state.activeStreamId === streamId;
 }
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -73,18 +80,26 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ],
       };
 
+    case 'bind':
+      if (state.activeStreamId !== 'pending') return state;
+      return { ...state, activeStreamId: action.streamId };
+
     case 'delta': {
       const index = streamingIndex(state);
       if (index === -1) return state;
       const target = state.messages[index];
       if (!target) return state;
       // Ignore frames from a superseded stream so a late delta cannot corrupt a
-      // newer turn's text.
-      if (state.activeStreamId !== null && state.activeStreamId !== action.streamId) return state;
+      // newer turn's text. Accept unknown/pending IDs so early frames are not lost.
+      if (!canAcceptStream(state, action.streamId)) return state;
 
       const updated = [...state.messages];
       updated[index] = { ...target, content: target.content + action.text };
-      return { ...state, messages: updated };
+      return {
+        ...state,
+        activeStreamId: state.activeStreamId === 'pending' || state.activeStreamId === null ? action.streamId : state.activeStreamId,
+        messages: updated,
+      };
     }
 
     case 'finish': {
@@ -92,6 +107,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (index === -1) return { ...state, activeStreamId: null };
       const target = state.messages[index];
       if (!target) return { ...state, activeStreamId: null };
+      if (!canAcceptStream(state, action.streamId)) return state;
 
       const updated = [...state.messages];
       updated[index] = { ...target, streaming: false, cancelled: action.cancelled };
@@ -103,6 +119,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (index === -1) return { ...state, activeStreamId: null };
       const target = state.messages[index];
       if (!target) return { ...state, activeStreamId: null };
+      if (!canAcceptStream(state, action.streamId)) return state;
 
       const updated = [...state.messages];
       updated[index] = {

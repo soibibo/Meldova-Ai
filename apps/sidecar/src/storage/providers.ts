@@ -50,7 +50,7 @@ export class ProviderStore {
   list(): ProviderConfig[] {
     const rows = this.#db
       .prepare(
-        `SELECT id, kind, label, base_url, default_model, secret_ref, enabled, created_at
+        `SELECT id, kind, label, base_url, default_model, secret_ref, enabled, created_at, vision, tools
            FROM providers ORDER BY created_at, id`,
       )
       .all() as unknown as Row[];
@@ -60,7 +60,7 @@ export class ProviderStore {
   get(id: string): ProviderConfig | null {
     const row = this.#db
       .prepare(
-        `SELECT id, kind, label, base_url, default_model, secret_ref, enabled, created_at
+        `SELECT id, kind, label, base_url, default_model, secret_ref, enabled, created_at, vision, tools
            FROM providers WHERE id = ?`,
       )
       .get(id) as Row | undefined;
@@ -77,20 +77,20 @@ export class ProviderStore {
       this.#db
         .prepare(
           `UPDATE providers
-              SET kind = ?, label = ?, base_url = ?, default_model = ?, enabled = ?,
+              SET kind = ?, label = ?, base_url = ?, default_model = ?, vision = ?, tools = ?, enabled = ?,
                   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
             WHERE id = ?`,
         )
-        .run(input.kind, input.label, input.baseUrl, input.defaultModel, input.enabled ? 1 : 0, input.id);
+        .run(input.kind, input.label, input.baseUrl, input.defaultModel, input.vision ? 1 : 0, input.tools ? 1 : 0, input.enabled ? 1 : 0, input.id);
     } else {
       // secret_ref stays NULL until the shell confirms a stored key. Writing the
       // account name here would make "has a key" true for a key nobody saved.
       this.#db
         .prepare(
-          `INSERT INTO providers (id, kind, label, base_url, default_model, secret_ref, enabled)
-           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+          `INSERT INTO providers (id, kind, label, base_url, default_model, secret_ref, enabled, vision, tools)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
         )
-        .run(input.id, input.kind, input.label, input.baseUrl, input.defaultModel, input.enabled ? 1 : 0);
+        .run(input.id, input.kind, input.label, input.baseUrl, input.defaultModel, input.enabled ? 1 : 0, input.vision ? 1 : 0, input.tools ? 1 : 0);
     }
     const saved = this.get(input.id);
     if (!saved) throw new Error(`provider ${input.id} was not saved`);
@@ -128,13 +128,15 @@ export class ProviderStore {
    */
   seedBuiltins(): number {
     const insert = this.#db.prepare(
-      `INSERT INTO providers (id, kind, label, base_url, default_model, secret_ref, enabled)
-       VALUES (?, ?, ?, ?, ?, NULL, 1)
+      `INSERT INTO providers (id, kind, label, base_url, default_model, secret_ref, enabled, vision, tools)
+       VALUES (?, ?, ?, ?, ?, NULL, 1, ?, ?)
        ON CONFLICT(id) DO NOTHING`,
     );
     let added = 0;
     for (const preset of PROVIDER_PRESETS) {
-      const result = insert.run(preset.id, preset.kind, preset.label, preset.baseUrl, preset.model);
+      const vision = preset.vision !== undefined ? (preset.vision ? 1 : 0) : 1;
+      const tools = preset.tools !== undefined ? (preset.tools ? 1 : 0) : 0;
+      const result = insert.run(preset.id, preset.kind, preset.label, preset.baseUrl, preset.model, vision, tools);
       added += Number(result.changes);
     }
     return added;

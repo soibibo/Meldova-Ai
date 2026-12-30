@@ -141,6 +141,7 @@ export const SidecarMethods = {
   PROVIDERS_UPSERT: 'providers.upsert',
   PROVIDERS_REMOVE: 'providers.remove',
   PROVIDERS_MARK_KEY: 'providers.markKey',
+  PROVIDERS_TEST_CONNECTION: 'providers.testConnection',
   CHAT_START: 'chat.start',
   CHAT_CANCEL: 'chat.cancel',
   MODELS_LIST: 'models.list',
@@ -201,6 +202,24 @@ export const ModelsListParams = z.object({
   apiKey: z.string().max(8192).optional(),
 });
 export type ModelsListParams = z.infer<typeof ModelsListParams>;
+
+/**
+ * Probe a provider with a tiny streaming request before the user saves it.
+ * The key is the one typed into the form for this call only: never stored.
+ */
+export const ProvidersTestConnectionParams = z.object({
+  kind: z.enum(['openai', 'openai-compatible', 'anthropic', 'google']),
+  baseUrl: z.string().max(2048).nullable().optional(),
+  defaultModel: z.string().max(200).nullable().optional(),
+  apiKey: z.string().max(8192).nullable().optional(),
+});
+export type ProvidersTestConnectionParams = z.infer<typeof ProvidersTestConnectionParams>;
+
+export const ProvidersTestConnectionResult = z.object({
+  success: z.boolean(),
+  message: z.string(),
+});
+export type ProvidersTestConnectionResult = z.infer<typeof ProvidersTestConnectionResult>;
 export type ChatStartResult = z.infer<typeof ChatStartResult>;
 
 export const StreamDeltaParams = z.object({

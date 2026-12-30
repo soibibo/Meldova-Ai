@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ROUTES, type RouteId } from '../app/routes';
 import type { ThemeMode } from '../lib/theme';
-import { cn } from '../lib/cn';
-import { CloseIcon, KeyIcon, MoonIcon, MonitorIcon, RestartIcon, SunIcon } from './icons';
+import { CloseIcon, KeyIcon, MoonIcon, MonitorIcon, RestartIcon, SearchIcon, SunIcon } from './icons';
 
 export interface PaletteAction {
   id: string;
@@ -161,8 +160,8 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
   let lastSection: string | null = null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh]"
-      style={{ background: 'rgb(0 0 0 / 0.45)' }}
+      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[10vh]"
+      style={{ background: 'var(--overlay)', backdropFilter: 'blur(8px)' }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -171,35 +170,47 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="w-full max-w-[560px] overflow-hidden rounded-[12px] border"
-        style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-strong)', boxShadow: 'var(--shadow)' }}
+        className="w-full max-w-[620px] overflow-hidden rounded-[18px] border fade-rise"
+        style={{
+          background: 'linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-elevated) 100%)',
+          borderColor: 'var(--border-strong)',
+          boxShadow: 'var(--shadow-lg)',
+        }}
       >
-        <div className="flex items-center gap-2 border-b px-3" style={{ borderColor: 'var(--border)' }}>
+        <div className="flex items-center gap-3 border-b px-4" style={{ borderColor: 'var(--border)' }}>
+          <span style={{ color: 'var(--text-faint)' }}>
+            <SearchIcon size={16} />
+          </span>
           <input
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Jump to, or run a command..."
+            placeholder="Jump to a screen or run a command..."
             aria-label="Command"
-            className="h-11 w-full bg-transparent text-[13.5px] outline-none placeholder:text-[var(--text-faint)]"
+            className="h-[52px] w-full bg-transparent text-[14px] outline-none placeholder:text-[var(--text-faint)]"
             style={{ color: 'var(--text)' }}
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="Close palette"
-            className="rounded p-1 hover:bg-[var(--bg-hover)]"
+            className="icon-btn"
             style={{ color: 'var(--text-faint)' }}
           >
             <CloseIcon size={14} />
           </button>
         </div>
 
-        <div ref={listRef} className="max-h-[52vh] overflow-y-auto py-1.5" role="listbox" aria-label="Results">
+        <div ref={listRef} className="max-h-[52vh] overflow-y-auto p-2" role="listbox" aria-label="Results">
           {results.length === 0 && (
-            <p className="px-4 py-6 text-center text-[12.5px]" style={{ color: 'var(--text-faint)' }}>
-              No matching command.
-            </p>
+            <div className="px-4 py-10 text-center">
+              <p className="m-0 text-[13px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                No matching command
+              </p>
+              <p className="mb-0 mt-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+                Try a different search term.
+              </p>
+            </div>
           )}
           {results.map((action, index) => {
             const showSection = action.section !== lastSection;
@@ -207,10 +218,7 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
             return (
               <div key={action.id}>
                 {showSection && (
-                  <div
-                    className="px-4 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.1em]"
-                    style={{ color: 'var(--text-faint)' }}
-                  >
+                  <div className="section-label px-3 pb-1.5 pt-3">
                     {action.section}
                   </div>
                 )}
@@ -221,16 +229,32 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
                   data-index={index}
                   onMouseEnter={() => setActive(index)}
                   onClick={() => action.run()}
-                  className={cn('flex w-full items-center gap-3 px-4 py-2 text-left text-[13px]')}
+                  className="relative flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px] transition-colors"
                   style={{
                     background: index === active ? 'var(--bg-hover)' : 'transparent',
                     color: 'var(--text)',
+                    boxShadow: index === active ? 'inset 0 0 0 1px var(--border)' : undefined,
                   }}
                 >
-                  <span style={{ color: index === active ? 'var(--accent)' : 'var(--text-muted)' }}>{action.icon}</span>
-                  <span className="flex-1">{action.label}</span>
+                  {index === active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full"
+                      style={{ background: 'var(--accent)' }}
+                    />
+                  )}
+                  <span
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
+                    style={{
+                      color: index === active ? 'var(--accent)' : 'var(--text-muted)',
+                      background: index === active ? 'var(--accent-soft)' : 'transparent',
+                    }}
+                  >
+                    {action.icon}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{action.label}</span>
                   {action.hint && (
-                    <span className="max-w-[52%] truncate text-[11px]" style={{ color: 'var(--text-faint)' }}>
+                    <span className="max-w-[48%] truncate text-[11px]" style={{ color: 'var(--text-faint)' }}>
                       {action.hint}
                     </span>
                   )}
@@ -241,11 +265,20 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
         </div>
 
         <div
-          className="flex items-center gap-3 border-t px-4 py-2 text-[10.5px]"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-faint)' }}
+          className="flex items-center gap-4 border-t px-4 py-2.5 text-[10.5px]"
+          style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-panel) 80%, transparent)', color: 'var(--text-faint)' }}
         >
-          <span>Enter to run</span>
-          <span>Esc to close</span>
+          <span className="flex items-center gap-1.5">
+            <kbd className="kbd">Enter</kbd> run
+          </span>
+          <span className="flex items-center gap-1.5">
+            <kbd className="kbd">↑</kbd>
+            <kbd className="kbd">↓</kbd>
+            navigate
+          </span>
+          <span className="flex items-center gap-1.5">
+            <kbd className="kbd">Esc</kbd> close
+          </span>
           <span className="ml-auto">{results.length} commands</span>
         </div>
       </div>
@@ -267,3 +300,4 @@ export function usePaletteHotkey(open: () => void): void {
     return () => window.removeEventListener('keydown', handler);
   }, [open]);
 }
+
