@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/icon.png" alt="Meldova logo" width="128" />
+</p>
+
 # Meldova
 
 A Windows desktop app where you bring your own API key (or a local model) and
