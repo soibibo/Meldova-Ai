@@ -37,7 +37,7 @@ export type ChatAction =
   | { type: 'started'; streamId: string; assistantId: string }
   | { type: 'bind'; streamId: string }
   | { type: 'delta'; streamId: string; text: string }
-  | { type: 'finish'; streamId: string; cancelled: boolean }
+  | { type: 'finish'; streamId: string; cancelled: boolean; finishReason?: string | null }
   | { type: 'error'; streamId: string; code: string; message: string; retryAfterMs: number | null }
   | { type: 'cancel-requested' };
 
@@ -120,7 +120,18 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (!canAcceptStream(state, action.streamId)) return state;
 
       const updated = [...state.messages];
-      updated[index] = { ...target, streaming: false, cancelled: action.cancelled };
+      const content = target.content || '';
+      if (!action.cancelled && !content.trim()) {
+        const reason = action.finishReason ? ` (finish: ${action.finishReason})` : '';
+        updated[index] = {
+          ...target,
+          streaming: false,
+          cancelled: false,
+          error: { code: 'empty_response', message: `No response received from the model${reason}. Check the selected model name, provider base URL, and API key (Settings → Providers → Test connection).`, retryAfterMs: null },
+        };
+      } else {
+        updated[index] = { ...target, streaming: false, cancelled: action.cancelled };
+      }
       return { messages: updated, activeStreamId: null };
     }
 

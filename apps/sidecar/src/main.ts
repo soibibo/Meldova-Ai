@@ -250,11 +250,16 @@ const chatStart: Handler = async (raw) => {
     conversationId = conversation.id;
     turnText.set(registered.streamId, { conversationId: conversation.id, text: '' });
     if (lastUser) {
-      conversations!.append({
-        conversationId: conversation.id,
-        role: 'user',
-        content: lastUser.content,
-      });
+      const prior = conversations!.messages(conversation.id);
+      const last = prior[prior.length - 1];
+      // Avoid duplicate user rows when a previous attempt failed before assistant was saved.
+      if (!(last && last.role === 'user' && last.content === lastUser.content)) {
+        conversations!.append({
+          conversationId: conversation.id,
+          role: 'user',
+          content: lastUser.content,
+        });
+      }
     }
   });
   if (!conversationId) throw new RpcError(RPC_ERRORS.INTERNAL, 'conversation was not registered');
@@ -293,7 +298,13 @@ const agentStart: Handler = async (raw) => {
     titleFrom: input.prompt,
   });
   turnText.set(startedResult.sessionId, { conversationId: conv.id, text: '' });
-  conversations.append({ conversationId: conv.id, role: 'user', content: input.prompt });
+  {
+    const prior = conversations.messages(conv.id);
+    const last = prior[prior.length - 1];
+    if (!(last && last.role === 'user' && last.content === input.prompt)) {
+      conversations.append({ conversationId: conv.id, role: 'user', content: input.prompt });
+    }
+  }
   return { ...startedResult, conversationId: conv.id };
 };
 

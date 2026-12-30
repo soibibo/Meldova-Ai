@@ -77,40 +77,35 @@ export const TopBar = memo(function TopBar({
   const RouteIcon = route.icon;
   return (
     <header
-      className="flex h-[56px] shrink-0 items-center gap-3 border-b px-5"
+      className="flex h-[52px] shrink-0 items-center gap-3 border-b px-5"
       style={{
         borderColor: 'var(--border)',
-        background: 'color-mix(in srgb, var(--bg) 76%, transparent)',
-        backdropFilter: 'blur(14px) saturate(1.1)',
-        WebkitBackdropFilter: 'blur(14px) saturate(1.1)',
+        background: 'var(--bg)',
       }}
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-2.5">
         <span
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
           style={{
-            borderColor: 'var(--border)',
-            background: 'linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-elevated) 100%)',
-            color: 'var(--accent)',
-            boxShadow: 'var(--shadow-sm)',
+            color: 'var(--text-muted)',
+            background: 'var(--bg-panel)',
+            border: '1px solid var(--border)',
           }}
         >
-          <RouteIcon size={15} />
+          <RouteIcon size={14} />
         </span>
-        <div className="flex min-w-0 flex-col">
-          <div className="flex items-center gap-2">
-            <h1 className="m-0 truncate text-[14px] font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
-              {route.label}
-            </h1>
-            {!route.available && (
-              <span className="badge" style={{ color: 'var(--text-faint)' }}>
-                Phase {route.phase}
-              </span>
-            )}
-          </div>
-          <p className="m-0 hidden truncate text-[11px] sm:block" style={{ color: 'var(--text-faint)' }}>
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="m-0 truncate text-[13px] font-medium tracking-tight" style={{ color: 'var(--text)' }}>
+            {route.label}
+          </h1>
+          {!route.available && (
+            <span className="badge" style={{ color: 'var(--text-faint)' }}>
+              Phase {route.phase}
+            </span>
+          )}
+          <span className="hidden truncate text-[11px] sm:inline" style={{ color: 'var(--text-faint)' }}>
             {route.hint}
-          </p>
+          </span>
         </div>
       </div>
 
@@ -120,32 +115,29 @@ export const TopBar = memo(function TopBar({
         type="button"
         onClick={onOpenPalette}
         className={cn(
-          'group flex h-9 items-center gap-2 rounded-[10px] border px-3 text-[12px] transition-all',
-          'hover:border-[var(--border-strong)]',
+          'group flex h-8 items-center gap-2 rounded-[8px] border px-2.5 text-[12px] transition-colors',
+          'hover:bg-[var(--bg-hover)]',
         )}
         style={{
           borderColor: 'var(--border)',
-          background: 'color-mix(in srgb, var(--bg-elevated) 85%, transparent)',
-          color: 'var(--text-muted)',
-          boxShadow: 'var(--shadow-sm)',
+          background: 'transparent',
+          color: 'var(--text-faint)',
         }}
         aria-label="Open command palette"
         title="Command palette (Ctrl+K)"
       >
-        <SearchIcon size={14} />
-        <span className="hidden sm:inline">Search commands</span>
-        <span className="sm:hidden">Search</span>
+        <SearchIcon size={13} />
+        <span className="hidden sm:inline">Search</span>
         <kbd className="kbd ml-1 hidden md:inline-flex">Ctrl K</kbd>
       </button>
-
 
       <button
         type="button"
         onClick={onCycleTheme}
         title={THEME_LABEL[themeMode]}
         aria-label={THEME_LABEL[themeMode]}
-        className="icon-btn border"
-        style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-elevated) 85%, transparent)' }}
+        className="icon-btn"
+        style={{ color: 'var(--text-muted)' }}
       >
         <ThemeIcon size={15} />
       </button>

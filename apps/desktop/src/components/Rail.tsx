@@ -18,19 +18,19 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
   return (
     <nav
       aria-label="Main navigation"
-      className="relative flex w-[80px] shrink-0 flex-col items-center overflow-y-auto border-r px-2 py-3"
+      className="relative flex w-[72px] shrink-0 flex-col items-center overflow-y-auto border-r px-2 py-3"
       style={{
-        background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 92%, transparent) 0%, var(--bg) 100%)',
+        background: 'var(--bg)',
         borderColor: 'var(--border)',
       }}
     >
-      <div className="mb-4 mt-1 flex flex-col items-center gap-2">
+      <div className="mb-5 mt-1 flex flex-col items-center gap-2">
         <div
-          className="flex h-10 w-10 items-center justify-center rounded-[12px] text-[15px] font-bold tracking-tight"
+          className="flex h-9 w-9 items-center justify-center rounded-[10px] text-[14px] font-semibold tracking-tight"
           style={{
-            background: 'var(--accent-gradient)',
-            color: 'var(--accent-contrast)',
-            boxShadow: '0 10px 24px rgb(240 162 74 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.25)',
+            background: 'var(--accent-soft)',
+            color: 'var(--accent)',
+            border: '1px solid color-mix(in srgb, var(--accent) 18%, transparent)',
           }}
           aria-label="Meldova"
           title="Meldova"
@@ -74,18 +74,17 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
                       !route.available && !isActive && 'opacity-50 hover:opacity-90',
                     )}
                     style={{
-                      background: isActive ? 'var(--accent-soft)' : 'transparent',
-                      color: isActive ? 'var(--accent)' : 'var(--text-muted)',
-                      boxShadow: isActive ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent)' : undefined,
+                      background: isActive ? 'var(--bg-active)' : 'transparent',
+                      color: isActive ? 'var(--text)' : 'var(--text-muted)',
                     }}
                   >
                     <span
                       className={cn(
-                        'flex items-center justify-center transition-transform duration-150',
-                        'group-hover:scale-[1.04]',
+                        'flex items-center justify-center transition-colors duration-150',
                       )}
+                      style={{ color: isActive ? 'var(--accent)' : undefined }}
                     >
-                      <Icon size={19} />
+                      <Icon size={18} />
                     </span>
                     <span className="text-[9.5px] font-medium leading-none tracking-[0.01em]">
                       {route.label}
@@ -93,8 +92,8 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
                     {isActive && (
                       <span
                         aria-hidden="true"
-                        className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full"
-                        style={{ background: 'var(--accent)', boxShadow: '0 0 12px var(--accent-ring)' }}
+                        className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full"
+                        style={{ background: 'var(--accent)' }}
                       />
                     )}
                     {!route.available && !isActive && (

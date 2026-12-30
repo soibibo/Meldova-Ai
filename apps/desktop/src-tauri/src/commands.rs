@@ -802,11 +802,70 @@ pub fn pty_kill(state: State<'_, AppState>, id: String) -> AppResult<()> {
 #[tauri::command]
 pub async fn pick_project_folder() -> AppResult<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select project folder'; $d.ShowNewFolderButton = $true; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }";
-        let out = std::process::Command::new("powershell")
-            .arg("-NoProfile").arg("-STA").arg("-NonInteractive").arg("-Command").arg(script)
-            .output()
+        let script = r#"
+$code = @'
+using System;
+using System.Runtime.InteropServices;
+public class FolderPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
+  private class FileOpenDialog { }
+  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("42F85136-DB7E-439C-85F1-E4075D135FC8")]
+  private interface IFileOpenDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(); void SetFileTypeIndex(uint i); void GetFileTypeIndex(out uint i);
+    void Advise(); void Unadvise(); void SetOptions(uint fos); void GetOptions(out uint fos);
+    void SetDefaultFolder(IntPtr psi); void SetFolder(IntPtr psi); void GetFolder(out IShellItem ppsi);
+    void GetCurrentSelection(out IShellItem ppsi); void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+    void GetResult(out IShellItem ppsi);
+    void AddPlace(IntPtr psi, int fdap); void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+    void Close(int hr); void SetClientGuid(); void ClearClientData(); void SetFilter(IntPtr pFilter);
+    void GetResults(); void GetSelectedItems();
+  }
+  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
+  private interface IShellItem {
+    void BindToHandler(); void GetParent(out IShellItem ppsi);
+    void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+    void GetAttributes(); void Compare();
+  }
+  public static string Pick() {
+    var dlg = (IFileOpenDialog)new FileOpenDialog();
+    dlg.SetOptions(0x00000020 | 0x00000040); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    dlg.SetTitle("Select project folder");
+    int hr = dlg.Show(IntPtr.Zero);
+    if (hr == unchecked((int)0x800704C7)) return ""; // canceled
+    if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+    IShellItem item; dlg.GetResult(out item);
+    string path; item.GetDisplayName(0x80058000, out path); // SIGDN_FILESYSPATH
+    return path ?? "";
+  }
+}
+'@
+Add-Type -TypeDefinition $code -Language CSharp
+[FolderPicker]::Pick()
+"#;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.arg("-NoProfile")
+            .arg("-STA")
+            .arg("-ExecutionPolicy").arg("Bypass")
+            .arg("-Command").arg(script);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output()
             .map_err(|e| AppError::Internal(format!("folder picker failed: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if !err.is_empty() {
+                return Err(AppError::Internal(format!("folder picker failed: {err}")));
+            }
+        }
         let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if path.is_empty() { Ok(None) } else { Ok(Some(path)) }
     }).await.map_err(|e| AppError::Internal(e.to_string()))?

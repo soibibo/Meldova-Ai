@@ -69,10 +69,10 @@ export class AgentRunner {
     const maxSteps = 20;
     const mode = params.mode ?? 'ask';
     const system = this.#systemPrompt(params.projectPath, mode);
+    const prior = (params.messages ?? []).filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string');
     const messages: ChatMessage[] = [
-      { role: 'system', content: system },
-      ...(params.messages ?? []),
-      { role: 'user', content: params.prompt },
+      ...prior,
+      { role: 'user', content: system + "\n\nUser request:\n" + params.prompt },
     ];
 
     try {
@@ -80,14 +80,26 @@ export class AgentRunner {
         if (session.cancelled) break;
         this.#events.status({ sessionId: session.id, state: 'thinking', step, message: `Step ${step + 1}` });
 
-        const reply = await this.#complete(adapter, model, messages, params.reasoning, session);
+        let reply = await this.#complete(adapter, model, messages, params.reasoning, session);
         if (session.cancelled) break;
+
+        // Some models/router routes return empty stop; retry once with a nudge.
+        if (!reply.trim()) {
+          this.#events.status({ sessionId: session.id, state: 'thinking', step, message: 'Retrying empty response...' });
+          const nudge = [...messages, { role: 'user' as const, content: 'Continue. Reply with the next action or answer. If you need to inspect the project, use a tool call.' }];
+          reply = await this.#complete(adapter, model, nudge, params.reasoning, session);
+          if (session.cancelled) break;
+        }
 
         const tool = parseToolCall(reply);
         if (!tool) {
-          if (reply.trim()) this.#events.delta({ sessionId: session.id, text: reply });
-          messages.push({ role: 'assistant', content: reply });
-          this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'stop' });
+          if (reply.trim()) {
+            this.#events.delta({ sessionId: session.id, text: reply });
+            messages.push({ role: 'assistant', content: reply });
+            this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'stop' });
+          } else {
+            this.#events.error({ sessionId: session.id, code: 'empty_response', message: 'Model returned an empty response (finish: stop). Try a different model or resend.' });
+          }
           return;
         }
 
@@ -163,33 +175,16 @@ export class AgentRunner {
   }
 
   #systemPrompt(projectPath: string, mode: string): string {
-    return `You are Meldova Build agent. You build and modify software projects.
+    return `You are Meldova Build agent. Project root: ${projectPath}. Mode: ${mode}.
 
-Project root: ${projectPath}
-Mode: ${mode}
-
-You can use tools by replying with EXACTLY one tool call in this format:
+To use a tool, reply with EXACTLY one tool block:
 \`\`\`tool
 {"name":"TOOL_NAME","args":{...}}
 \`\`\`
 
-Available tools:
-- read_file {"path":"relative/or/absolute"}
-- list_dir {"path":"."}
-- search {"query":"text","maxResults":50}
-- edit_file {"path":"file","oldString":"...","newString":"...","replaceAll":false}
-- write_file {"path":"file","content":"..."}
-- run_command {"command":"...","timeoutMs":120000,"background":false} (set background true for dev servers)
-- fetch_url {"url":"https://..."}
+Tools: read_file {"path":"."} | list_dir {"path":"."} | search {"query":"text","maxResults":50} | edit_file {"path":"file","oldString":"...","newString":"...","replaceAll":false} | write_file {"path":"file","content":"..."} | run_command {"command":"...","timeoutMs":120000,"background":false} | fetch_url {"url":"https://..."}
 
-Rules:
-- Use paths relative to the project root when possible.
-- For write_file/edit_file/run_command, the user may be asked to approve.
-- Never claim a file was changed unless a tool result confirms it.
-- After a tool result, continue working until the task is done.
-- When done, reply with a normal concise message (no tool block).
-- For a web app, create the files and run/install/start as needed. On Windows use PowerShell-compatible commands.
-- Prefer small, safe steps.`;
+Rules: Use tools to inspect/edit the real project. Inspect before answering. Use relative paths. Never claim changes without tool result. After tool result continue until done. When done reply normally (no tool block). On Windows use PowerShell-compatible commands.`;
   }
 }
 
