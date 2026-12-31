@@ -94,7 +94,11 @@ export class AgentRunner {
 
         const tool = parseToolCall(reply);
         if (!tool) {
-          const looksLikeTool = /```(?:tool|json)?\s*\{[\s\S]*"name"\s*:/i.test(reply) || /\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(?:args|arguments|parameters|input)"/i.test(reply);
+          const looksLikeTool =
+            /```(?:tool|json)?\s*\{[\s\S]*"name"\s*:/i.test(reply) ||
+            /\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(?:args|arguments|parameters|input)"/i.test(reply) ||
+            /DSML\s*\|\s*invoke/i.test(reply) ||
+            /<\s*invoke\b[^>]*name\s*=/i.test(reply);
           if (looksLikeTool) {
             const malformedAttempts = (messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('TOOL_PARSE_ERROR')).length);
             messages.push({ role: 'assistant', content: reply });
@@ -263,6 +267,41 @@ function extractFirstJsonObject(text: string): string | null {
   return null;
 }
 
+function parseDsmlToolCall(text: string): { name: string; args: Record<string, unknown> } | null {
+  // Handles DSML-like markup:
+  // | DSML | invoke name="list_dir"> < | DSML | parameter name="args">{"path":"."}</ | DSML | parameter> < / | DSML | invoke>
+  const invokeRe = /(?:\|\s*DSML\s*\|\s*invoke|<\s*invoke)\s+name="([^"]+)"[^>]*>([\s\S]*?)(?:<\s*\/\s*\|\s*DSML\s*\|\s*invoke|<\s*\/\s*invoke\s*>)/i;
+  const m = text.match(invokeRe);
+  if (!m) return null;
+  const name = m[1]?.trim();
+  const body = m[2] ?? '';
+  if (!name) return null;
+
+  const args: Record<string, unknown> = {};
+  const paramRe = /(?:\|\s*DSML\s*\|\s*parameter|<\s*parameter)\s+name="([^"]+)"[^>]*>([\s\S]*?)(?:<\s*\/\s*\|\s*DSML\s*\|\s*parameter|<\s*\/\s*parameter\s*>)/gi;
+  let p: RegExpExecArray | null;
+  let any = false;
+  while ((p = paramRe.exec(body)) !== null) {
+    any = true;
+    const key = (p[1] || '').trim();
+    const raw = (p[2] || '').trim();
+    if (!key) continue;
+    if (key === 'args' || key === 'arguments' || key === 'input' || key === 'parameters') {
+      const parsed = looseJsonParse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { name, args: parsed as Record<string, unknown> };
+      if (typeof parsed === 'string') { args[key] = parsed; continue; }
+    }
+    const parsed = looseJsonParse(raw);
+    args[key] = parsed ?? raw;
+  }
+
+  if (any) return { name, args };
+  // Maybe the body itself is JSON args.
+  const parsedBody = looseJsonParse(body.trim());
+  if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) return { name, args: parsedBody as Record<string, unknown> };
+  return { name, args: {} };
+}
+
 function parseToolCall(text: string): { name: string; args: Record<string, unknown> } | null {
   const candidates: string[] = [];
 
@@ -287,6 +326,11 @@ function parseToolCall(text: string): { name: string; args: Record<string, unkno
     const normalized = normalizeToolCall(parsed);
     if (normalized) return normalized;
   }
+
+  // DSML / XML-like tool calls (some models emit this format).
+  const dsml = parseDsmlToolCall(text);
+  if (dsml) return dsml;
+
   return null;
 }
 

@@ -199,6 +199,11 @@ export const ChatStartParams = z.object({
       z.object({
         role: z.enum(['system', 'user', 'assistant']),
         content: z.string().max(400_000),
+        attachments: z.array(z.object({
+          name: z.string().max(260),
+          dataUrl: z.string().max(10_000_000),
+          type: z.string().max(100),
+        })).max(6).optional(),
       }),
     )
     .min(1),
@@ -217,6 +222,9 @@ export const ModelsListParams = z.object({
   providerId: z.string().min(1).max(64),
   /** Optional so listing works for local endpoints that need no key. */
   apiKey: z.string().max(8192).optional(),
+  /** Optional inline config for unsaved/new providers. */
+  kind: z.enum(['openai', 'openai-compatible', 'anthropic', 'google']).optional(),
+  baseUrl: z.string().max(2048).nullable().optional(),
 });
 export type ModelsListParams = z.infer<typeof ModelsListParams>;
 

@@ -448,12 +448,27 @@ pub async fn chat_cancel(state: State<'_, AppState>, stream_id: String) -> AppRe
     .map_err(|err| AppError::Internal(err.to_string()))?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsListRequest {
+    pub provider_id: String,
+    pub api_key: Option<String>,
+    pub kind: Option<String>,
+    pub base_url: Option<String>,
+}
+
 #[tauri::command]
-pub async fn models_list(state: State<'_, AppState>, provider_id: String) -> AppResult<Value> {
-    let api_key = provider_key(&provider_id);
-    let mut params = json!({ "providerId": provider_id });
+pub async fn models_list(state: State<'_, AppState>, req: ModelsListRequest) -> AppResult<Value> {
+    let api_key = req.api_key.clone().or_else(|| provider_key(&req.provider_id));
+    let mut params = json!({ "providerId": req.provider_id });
     if let Some(key) = api_key {
         params["apiKey"] = json!(key);
+    }
+    if let Some(kind) = req.kind {
+        params["kind"] = json!(kind);
+    }
+    if let Some(base_url) = req.base_url {
+        params["baseUrl"] = json!(base_url);
     }
     let handle = state.sidecar.clone();
     tauri::async_runtime::spawn_blocking(move || {

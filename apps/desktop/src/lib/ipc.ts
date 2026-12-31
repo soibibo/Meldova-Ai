@@ -114,7 +114,7 @@ export interface IpcBackend {
   [Command.providerTestConnection](req: ProviderTestConnectionRequest): Promise<ProviderTestConnectionResult>;
   [Command.chatStart](req: ChatStartRequest): Promise<ChatStarted>;
   [Command.chatCancel](streamId: string): Promise<{ cancelled: boolean }>;
-  [Command.modelsList](providerId: string): Promise<ModelSummary[]>;
+  [Command.modelsList](req: { providerId: string; apiKey?: string | null; kind?: string; baseUrl?: string | null }): Promise<ModelSummary[]>;
   [Command.conversationsList](): Promise<ConversationRecord[]>;
   [Command.conversationsGet](id: string): Promise<ConversationDetail>;
   [Command.conversationsRemove](id: string): Promise<{ removed: boolean }>;
@@ -125,7 +125,7 @@ export interface ChatStartRequest {
   model: string | null;
   conversationId: string | null;
   reasoning?: 'off' | 'low' | 'medium' | 'high' | 'max';
-  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  messages: { role: 'system' | 'user' | 'assistant'; content: string; attachments?: { name: string; dataUrl: string; type: string }[] }[];
 }
 
 export interface ChatStarted {
@@ -318,8 +318,8 @@ function tauriBackend(): IpcBackend {
     },
     [Command.chatCancel]: (streamId) =>
       invoke<{ cancelled: boolean }>(Command.chatCancel, { streamId }),
-    [Command.modelsList]: async (providerId) => {
-      const models = await invoke<ModelSummary[]>(Command.modelsList, { providerId });
+    [Command.modelsList]: async (req) => {
+      const models = await invoke<ModelSummary[]>(Command.modelsList, { req });
       return z.array(ModelSummarySchema).parse(models);
     },
     [Command.conversationsList]: async () => {
@@ -533,8 +533,8 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
       const model = req.defaultModel?.trim() || providers.get(req.id ?? '')?.defaultModel || 'mock-model';
       return { success: true, message: `Connected: ${model} streamed a reply.` };
     },
-    [Command.modelsList]: async (providerId) => {
-      const provider = providers.get(providerId);
+    [Command.modelsList]: async (req) => {
+      const provider = providers.get(req.providerId);
       const model = provider?.defaultModel ?? 'mock-model';
       return [
         { id: model, label: `${model} (mock)`, capabilities: { tools: false, vision: false, contextLength: 128_000, streaming: true } },
@@ -622,7 +622,7 @@ export const ipc = {
     getBackend()[Command.providerTestConnection](req),
   chatStart: (req: ChatStartRequest) => getBackend()[Command.chatStart](req),
   chatCancel: (streamId: string) => getBackend()[Command.chatCancel](streamId),
-  modelsList: (providerId: string) => getBackend()[Command.modelsList](providerId),
+  modelsList: (providerId: string, options?: { apiKey?: string | null; kind?: string; baseUrl?: string | null }) => getBackend()[Command.modelsList]({ providerId, ...options }),
   conversationsList: () => getBackend()[Command.conversationsList](),
   conversationsGet: (id: string) => getBackend()[Command.conversationsGet](id),
   conversationsRemove: (id: string) => getBackend()[Command.conversationsRemove](id),

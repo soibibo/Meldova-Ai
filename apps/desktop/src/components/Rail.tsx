@@ -25,18 +25,13 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
       }}
     >
       <div className="mb-5 mt-1 flex flex-col items-center gap-2">
-        <div
-          className="flex h-9 w-9 items-center justify-center rounded-[10px] text-[15px] font-bold tracking-tight"
-          style={{
-            background: 'var(--accent-soft)',
-            color: 'var(--accent)',
-            border: '1px solid color-mix(in srgb, var(--accent) 18%, transparent)',
-          }}
-          aria-label="Meldova"
+        <img
+          src="/logo.png"
+          alt="Meldova"
           title="Meldova"
-        >
-          M
-        </div>
+          className="h-9 w-9 rounded-[10px] object-cover"
+          draggable={false}
+        />
       </div>
 
       <div className="flex w-full flex-1 flex-col gap-1">

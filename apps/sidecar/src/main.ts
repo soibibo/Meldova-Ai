@@ -327,6 +327,17 @@ const modelsList: Handler = async (raw) => {
   if (!parsed.success) {
     throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Expected { providerId }');
   }
+  if (parsed.data.kind) {
+    const adapter = new SdkAdapter({
+      id: parsed.data.providerId,
+      kind: parsed.data.kind,
+      label: parsed.data.providerId,
+      baseUrl: parsed.data.baseUrl?.trim() || null,
+      defaultModel: null,
+      apiKey: parsed.data.apiKey?.trim() || null,
+    });
+    return adapter.listModels();
+  }
   const adapter = await resolveAdapter(parsed.data.providerId, parsed.data.apiKey ?? null);
   return adapter.listModels();
 };

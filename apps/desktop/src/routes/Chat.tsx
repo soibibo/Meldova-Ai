@@ -10,11 +10,13 @@
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/shared';
-import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
+import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, workspaceUndo, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
 import { chatReducer, emptyChat } from '../app/chatState';
 import { cn } from '../lib/cn';
 import { AlertIcon, CloseIcon, PlusIcon, SendIcon } from '../components/icons';
 import { MarkdownView } from '../components/Markdown';
+import { SelectMenu } from '../components/SelectMenu';
+import hljs from 'highlight.js/lib/common';
 
 type SendState = { kind: 'idle' } | { kind: 'sending' } | { kind: 'streaming'; streamId: string };
 
@@ -60,6 +62,35 @@ function readModelForProvider(provider: string): string {
   return readModelMap()[provider] ?? '';
 }
 
+const RECENT_MODELS_KEY = 'meldova.chat.recentModels';
+type ModelCaps = { vision: boolean; reasoning: boolean };
+function readModelCaps(providerId: string, modelId: string): ModelCaps {
+  try {
+    const raw = localStorage.getItem(`meldova.modelCaps.${providerId}.${modelId}`);
+    if (!raw) return { vision: true, reasoning: true };
+    const p = JSON.parse(raw) as any;
+    return { vision: p?.vision !== false, reasoning: p?.reasoning !== false };
+  } catch {
+    return { vision: true, reasoning: true };
+  }
+}
+type RecentModel = { providerId: string; model: string; label?: string };
+function readRecentModels(): RecentModel[] {
+  try {
+    const raw = localStorage.getItem(RECENT_MODELS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x.providerId === 'string' && typeof x.model === 'string').slice(0, 8) : [];
+  } catch { return []; }
+}
+function pushRecentModel(entry: RecentModel) {
+  try {
+    const list = readRecentModels().filter((x) => !(x.providerId === entry.providerId && x.model === entry.model));
+    list.unshift(entry);
+    localStorage.setItem(RECENT_MODELS_KEY, JSON.stringify(list.slice(0, 8)));
+  } catch { /* ignore */ }
+}
+
 
 function langFromPath(path: string): string {
   const p = (path || '').toLowerCase();
@@ -83,6 +114,138 @@ function langFromPath(path: string): string {
 function clipText(s: string, max: number): string {
   if (s.length <= max) return s;
   return s.slice(0, max) + '\n… (truncated)';
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function highlightLines(code: string, lang: string): string[] {
+  const src = code.replace(/\r\n/g, '\n');
+  try {
+    const language = lang && hljs.getLanguage(lang) ? lang : undefined;
+    const html = language ? hljs.highlight(src, { language, ignoreIllegals: true }).value : hljs.highlightAuto(src).value;
+    // Split highlighted HTML into per-line HTML while keeping spans balanced.
+    const lines = html.split('\n');
+    const out: string[] = [];
+    let open: string[] = [];
+    for (const line of lines) {
+      let prefix = open.join('');
+      let merged = prefix + line;
+      // count tags
+      const tagRe = /<span\b[^>]*>|<\/span>/g;
+      let m: RegExpExecArray | null;
+      const stack = [...open];
+      while ((m = tagRe.exec(line)) !== null) {
+        const tag = m[0];
+        if (tag.startsWith('</')) stack.pop();
+        else stack.push(tag);
+      }
+      // close all open tags at end of line
+      let suffix = '';
+      for (let i = 0; i < stack.length; i++) suffix += '</span>';
+      out.push(merged + suffix);
+      open = stack;
+    }
+    return out;
+  } catch {
+    return src.split('\n').map(escapeHtml);
+  }
+}
+
+type DiffRow = { kind: 'ctx' | 'add' | 'del'; oldNo?: number; newNo?: number; text: string };
+
+function simpleLineDiff(oldStr: string, newStr: string): DiffRow[] {
+  const a = oldStr.replace(/\r\n/g, '\n').split('\n');
+  const b = newStr.replace(/\r\n/g, '\n').split('\n');
+  const rows: DiffRow[] = [];
+  let i = 0, j = 0;
+  let oldNo = 1, newNo = 1;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      rows.push({ kind: 'ctx', oldNo: oldNo++, newNo: newNo++, text: a[i] ?? '' });
+      i++; j++; continue;
+    }
+    let found = false;
+    for (let k = 1; k < 4; k++) {
+      if (i + k < a.length && j < b.length && a[i + k] === b[j]) {
+        for (let x = 0; x < k; x++) rows.push({ kind: 'del', oldNo: oldNo++, text: a[i + x] ?? '' });
+        i += k; found = true; break;
+      }
+      if (j + k < b.length && i < a.length && b[j + k] === a[i]) {
+        for (let x = 0; x < k; x++) rows.push({ kind: 'add', newNo: newNo++, text: b[j + x] ?? '' });
+        j += k; found = true; break;
+      }
+    }
+    if (found) continue;
+    if (i < a.length && j < b.length) {
+      rows.push({ kind: 'del', oldNo: oldNo++, text: a[i] ?? '' });
+      rows.push({ kind: 'add', newNo: newNo++, text: b[j] ?? '' });
+      i++; j++;
+    } else if (i < a.length) {
+      rows.push({ kind: 'del', oldNo: oldNo++, text: a[i++] ?? '' });
+    } else {
+      rows.push({ kind: 'add', newNo: newNo++, text: b[j++] ?? '' });
+    }
+  }
+  return rows;
+}
+
+function CodePreview({ code, path, maxHeight = 340 }: { code: string; path: string; maxHeight?: number }) {
+  const lang = langFromPath(path);
+  const lines = useMemo(() => highlightLines(code, lang), [code, lang]);
+  return (
+    <div className="hljs-code overflow-auto font-mono text-[12px] leading-[1.7]" style={{ maxHeight, background: '#1e1a1d' }}>
+      <table className="w-full border-collapse" style={{ borderSpacing: 0 }}>
+        <tbody>
+          {lines.map((html, i) => (
+            <tr key={i}>
+              <td className="select-none px-3 text-right align-top" style={{ width: 1, whiteSpace: 'nowrap', color: '#6f6a70', background: 'rgba(0,0,0,0.12)', borderRight: '1px solid rgba(255,255,255,0.04)' }}>{i + 1}</td>
+              <td className="px-3 align-top whitespace-pre-wrap break-words" style={{ color: '#d6d1d6' }} dangerouslySetInnerHTML={{ __html: html || '&nbsp;' }} />
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DiffPreview({ oldStr, newStr, path, maxHeight = 340 }: { oldStr: string; newStr: string; path: string; maxHeight?: number }) {
+  const lang = langFromPath(path);
+  const rows = useMemo(() => simpleLineDiff(oldStr, newStr), [oldStr, newStr]);
+  const oldLines = useMemo(() => highlightLines(oldStr, lang), [oldStr, lang]);
+  const newLines = useMemo(() => highlightLines(newStr, lang), [newStr, lang]);
+  // map line numbers to highlighted html
+  const oldMap = new Map<number, string>();
+  const newMap = new Map<number, string>();
+  oldLines.forEach((h, idx) => oldMap.set(idx + 1, h));
+  newLines.forEach((h, idx) => newMap.set(idx + 1, h));
+
+  return (
+    <div className="hljs-code overflow-auto font-mono text-[12px] leading-[1.7]" style={{ maxHeight, background: '#1e1a1d' }}>
+      <table className="w-full border-collapse" style={{ borderSpacing: 0 }}>
+        <tbody>
+          {rows.map((r, i) => {
+            const isDel = r.kind === 'del';
+            const isAdd = r.kind === 'add';
+            const bg = isDel ? 'rgba(166, 52, 58, 0.28)' : isAdd ? 'rgba(46, 120, 70, 0.28)' : 'transparent';
+            const gutterBg = isDel ? 'rgba(166, 52, 58, 0.22)' : isAdd ? 'rgba(46, 120, 70, 0.22)' : 'rgba(0,0,0,0.12)';
+            const numColor = isDel ? '#d07a7a' : isAdd ? '#7fcf98' : '#6f6a70';
+            const lineNo = r.oldNo ?? r.newNo ?? '';
+            const html = isDel ? (oldMap.get(r.oldNo ?? -1) ?? escapeHtml(r.text))
+              : isAdd ? (newMap.get(r.newNo ?? -1) ?? escapeHtml(r.text))
+              : (newMap.get(r.newNo ?? -1) ?? oldMap.get(r.oldNo ?? -1) ?? escapeHtml(r.text));
+            return (
+              <tr key={i} style={{ background: bg }}>
+                <td className="select-none px-3 text-right align-top" style={{ width: 1, whiteSpace: 'nowrap', color: numColor, background: gutterBg, borderRight: '1px solid rgba(255,255,255,0.04)' }}>{lineNo}</td>
+                <td className="px-3 align-top whitespace-pre-wrap break-words" style={{ color: '#d6d1d6' }} dangerouslySetInnerHTML={{ __html: html || '&nbsp;' }} />
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function formatToolResult(name: string, args: any, result: any): string {
@@ -140,6 +303,9 @@ export default function Chat() {
   const [attachments, setAttachments] = useState<{id:string; name:string; dataUrl:string; type:string}[]>([]);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionItems, setMentionItems] = useState<string[]>([]);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState('');
+  const modelPickerRef = useRef<HTMLDivElement>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const attachRef = useRef<HTMLInputElement>(null);
   const [send, setSend] = useState<SendState>({ kind: 'idle' });
@@ -444,6 +610,18 @@ export default function Chat() {
     if (providerId && model) writeModelForProvider(providerId, model);
   }, [providerId, model]);
 
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const el = modelPickerRef.current;
+      if (el && !el.contains(e.target as Node)) setModelPickerOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setModelPickerOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [modelPickerOpen]);
+
   // Keep the newest message in view without fighting a user who scrolled up.
   useEffect(() => {
     const node = listRef.current;
@@ -522,12 +700,14 @@ export default function Chat() {
 
       const providerDefaultModel = providers.find((p) => p.id === providerId)?.defaultModel?.trim() || '';
       const resolvedModel = (model || '').trim() || providerDefaultModel || null;
+      const caps = (providerId && resolvedModel) ? readModelCaps(providerId, resolvedModel) : { vision: true, reasoning: true };
+      const effectiveReasoning = caps.reasoning ? reasoning : 'off';
       if (chatMode === 'build' || chatMode === 'plan') {
         try {
           if (!activeProjectPath) throw new Error('Select a project in Chat first (use + to add a folder).');
           setAgentSessionId('pending');
           const agentMode = chatMode === 'plan' ? 'plan' : (accessMode === 'full-access' ? 'full-access' : 'auto-edit');
-          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning, projectPath: activeProjectPath, prompt: trimmed, mode: agentMode });
+          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning: effectiveReasoning, projectPath: activeProjectPath, prompt: trimmed, mode: agentMode });
           setAgentSessionId(r.sessionId);
           streamRef.current = r.sessionId;
           dispatch({ type: 'bind', streamId: r.sessionId });
@@ -553,9 +733,16 @@ export default function Chat() {
         providerId,
         model: resolvedModel,
         conversationId,
-        reasoning,
+        reasoning: effectiveReasoning,
         // Prior turns give the model context; the shell supplies the key.
-        messages: [...baseMessages, { role: 'user', content: userContent }],
+        messages: [
+          ...baseMessages,
+          {
+            role: 'user',
+            content: userContent,
+            ...(caps.vision && attachmentsForMessage.length > 0 ? { attachments: attachmentsForMessage } : {}),
+          },
+        ],
       };
 
       try {
@@ -643,9 +830,15 @@ export default function Chat() {
     const text = draft;
     const trimmedBase = text.trim();
     if (!trimmedBase && attachments.length === 0) return;
-    const attachmentNote = attachments.length ? `\n\n[Attached images: ${attachments.map((a)=>a.name).join(', ')}]` : '';
-    const finalText = (trimmedBase + attachmentNote).trim();
-    const atts = attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl, type: a.type }));
+    const providerDefaultModel = providers.find((p) => p.id === providerId)?.defaultModel?.trim() || '';
+    const resolvedModel = (model || '').trim() || providerDefaultModel || null;
+    const caps = (providerId && resolvedModel) ? readModelCaps(providerId, resolvedModel) : { vision: true, reasoning: true };
+    const useAttachments = caps.vision ? attachments : [];
+    if (!caps.vision && attachments.length > 0) {
+      setError('Image is disabled for this model. Enable Vision for this model in Providers.');
+    }
+    const finalText = trimmedBase;
+    const atts = useAttachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl, type: a.type }));
     setDraft('');
     setAttachments([]);
     setMentionOpen(false);
@@ -913,28 +1106,54 @@ export default function Chat() {
                     className={cn('fade-rise', showTurnGap ? 'mt-6' : 'mt-0')}
                   >
                     {isUser ? (
-                      <div className="w-full min-w-0">
-                        <div className="mb-2 flex items-center gap-2">
-                          <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>You</span>
-                        </div>
-                        <div
-                          className="w-full rounded-[14px] border px-4 py-3 text-[14px] leading-relaxed selectable whitespace-pre-wrap"
-                          style={{
-                            background: 'color-mix(in srgb, var(--bg-panel) 82%, var(--bg-elevated))',
-                            color: 'var(--text)',
-                            borderColor: 'var(--border)',
-                          }}
-                        >
-                          {message.attachments && message.attachments.length > 0 && (
-                            <div className="mb-3 flex flex-wrap gap-2">
-                              {message.attachments.map((a, idx) => (
-                                <a key={idx} href={a.dataUrl} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border)' }} title={a.name}>
-                                  <img src={a.dataUrl} alt={a.name} className="max-h-48 max-w-[260px] object-contain" style={{ display: 'block' }} />
-                                </a>
-                              ))}
-                            </div>
-                          )}
-                          {message.content}
+                      <div className="flex w-full min-w-0 justify-end">
+                        <div className="w-fit max-w-[min(78%,680px)] min-w-0">
+                          <div className="mb-2 flex items-center justify-end gap-2">
+                            <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>You</span>
+                          </div>
+                          <div
+                            className="rounded-[18px] border px-4 py-3 text-[14px] leading-relaxed selectable whitespace-pre-wrap"
+                            style={{
+                              background: 'color-mix(in srgb, var(--accent-soft) 55%, var(--bg-panel))',
+                              color: 'var(--text)',
+                              borderColor: 'color-mix(in srgb, var(--accent) 18%, var(--border))',
+                            }}
+                          >
+                            {message.attachments && message.attachments.length > 0 && (
+                              <div className="mb-2 flex flex-wrap justify-end gap-2">
+                                {message.attachments.map((a, idx) => (
+                                  <a key={idx} href={a.dataUrl} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-[8px] border" style={{ borderColor: 'var(--border)' }} title={a.name}>
+                                    <img src={a.dataUrl} alt={a.name} className="h-16 w-16 object-cover" style={{ display: 'block' }} />
+                                  </a>
+                                ))}
+                              </div>
+                            )}
+                            {message.content}
+                          </div>
+                          <div className="mt-1.5 flex justify-end">
+                            <button
+                              type="button"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
+                              style={{ color: 'var(--text-faint)' }}
+                              onClick={async () => {
+                                try {
+                                  await workspaceUndo();
+                                  setError(null);
+                                  setAgentStatus('Reverted last checkpoint.');
+                                  setTimeout(() => setAgentStatus(''), 2000);
+                                } catch (err) {
+                                  setError(toIpcError(err).message);
+                                }
+                              }}
+                              title="Revert from checkpoint"
+                              aria-label="Revert from checkpoint"
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M9 14 4 9l5-5" />
+                                <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11" />
+                              </svg>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -1003,8 +1222,12 @@ export default function Chat() {
                                     <div className="pb-2 pl-6 pr-1">
                                       <div className="overflow-hidden rounded-[8px] border" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-input) 92%, black)' }}>
                                         {filePath && !isCmd && (
-                                          <div className="border-b px-3 py-1.5 font-mono text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--text-faint)', background: 'color-mix(in srgb, var(--bg-elevated) 70%, transparent)' }}>
-                                            {filePath}
+                                          <div className="flex items-center justify-between gap-3 border-b px-3 py-1.5 font-mono text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'color-mix(in srgb, var(--bg-elevated) 70%, transparent)' }}>
+                                            <span className="min-w-0 truncate">{filePath.replace(/\\/g,'/').split('/').filter(Boolean).pop() || filePath}</span>
+                                            <span className="flex shrink-0 items-center gap-2 tabular-nums">
+                                              {typeof result?.added === 'number' && <span style={{ color: '#7db68f' }}>+{result.added}</span>}
+                                              {typeof result?.removed === 'number' && <span style={{ color: '#d46a6a' }}>-{result.removed}</span>}
+                                            </span>
                                           </div>
                                         )}
                                         {isCmd ? (
@@ -1014,40 +1237,18 @@ export default function Chat() {
                                           </div>
                                         ) : a.name === 'write_file' ? (
                                           typeof args?.content === 'string' && args.content.length > 0 ? (
-                                            <div className="max-h-[340px] overflow-auto text-[12px] [&_.md]:gap-0 [&_.md]:text-[12px] [&_.md-code]:m-0 [&_.md-code]:rounded-none [&_.md-code]:border-0 [&_.md-code]:shadow-none">
-                                              <MarkdownView text={`\`\`\`${langFromPath(filePath)}\n${clipText(String(args.content), 12000)}\n\`\`\``} />
-                                            </div>
+                                            <CodePreview code={clipText(String(args.content), 12000)} path={filePath} maxHeight={340} />
                                           ) : (
                                             <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine || '(no content)'}</div>
                                           )
                                         ) : a.name === 'edit_file' ? (
-                                          <div className="max-h-[340px] overflow-auto font-mono text-[12px] leading-relaxed">
-                                            {typeof args?.oldString === 'string' && args.oldString.length > 0 && (
-                                              <div style={{ background: 'color-mix(in srgb, #d46a6a 10%, transparent)' }}>
-                                                <div className="px-3 py-1 text-[10px] uppercase tracking-[0.04em]" style={{ color: '#d46a6a', borderBottom: '1px solid color-mix(in srgb, #d46a6a 20%, transparent)', background: 'color-mix(in srgb, #d46a6a 8%, transparent)' }}>removed</div>
-                                                <pre className="m-0 overflow-auto px-3 py-2 whitespace-pre-wrap break-words" style={{ color: '#f0a8a8' }}>
-                                                  {clipText(String(args.oldString), 6000).split('\n').map((line, i) => (
-                                                    <div key={i} style={{ background: 'color-mix(in srgb, #d46a6a 8%, transparent)' }}><span style={{ color: '#d46a6a', userSelect: 'none' }}>- </span>{line}</div>
-                                                  ))}
-                                                </pre>
-                                              </div>
-                                            )}
-                                            {typeof args?.newString === 'string' && args.newString.length > 0 && (
-                                              <div style={{ background: 'color-mix(in srgb, #4fbf7a 8%, transparent)', borderTop: (typeof args?.oldString === 'string' && args.oldString.length > 0) ? '1px solid var(--border)' : 'none' }}>
-                                                <div className="px-3 py-1 text-[10px] uppercase tracking-[0.04em]" style={{ color: '#4fbf7a', borderBottom: '1px solid color-mix(in srgb, #4fbf7a 18%, transparent)', background: 'color-mix(in srgb, #4fbf7a 6%, transparent)' }}>added</div>
-                                                <pre className="m-0 overflow-auto px-3 py-2 whitespace-pre-wrap break-words" style={{ color: '#b7e3c2' }}>
-                                                  {clipText(String(args.newString), 6000).split('\n').map((line, i) => (
-                                                    <div key={i} style={{ background: 'color-mix(in srgb, #4fbf7a 6%, transparent)' }}><span style={{ color: '#4fbf7a', userSelect: 'none' }}>+ </span>{line}</div>
-                                                  ))}
-                                                </pre>
-                                              </div>
-                                            )}
-                                            {!args?.oldString && !args?.newString && outputLine && <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine}</div>}
-                                          </div>
+                                          (typeof args?.oldString === 'string' || typeof args?.newString === 'string') ? (
+                                            <DiffPreview oldStr={clipText(String(args?.oldString ?? ''), 6000)} newStr={clipText(String(args?.newString ?? ''), 6000)} path={filePath} maxHeight={340} />
+                                          ) : (
+                                            <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine || '(no diff)'}</div>
+                                          )
                                         ) : a.name === 'read_file' && typeof result?.content === 'string' && result.content.length > 0 ? (
-                                          <div className="max-h-[260px] overflow-auto text-[12px] [&_.md]:gap-0 [&_.md]:text-[12px] [&_.md-code]:m-0 [&_.md-code]:rounded-none [&_.md-code]:border-0 [&_.md-code]:shadow-none">
-                                            <MarkdownView text={`\`\`\`${langFromPath(filePath)}\n${clipText(String(result.content), 8000)}\n\`\`\``} />
-                                          </div>
+                                          <CodePreview code={clipText(String(result.content), 8000)} path={filePath} maxHeight={260} />
                                         ) : (
                                           <div className="px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
                                             {outputLine || '(no output)'}
@@ -1233,78 +1434,161 @@ export default function Chat() {
                   </svg>
                 </button>
 
-                <label className="flex min-w-0 items-center">
-                  <span className="sr-only">Model</span>
-                  <input
-                    aria-label="Model"
-                    list="meldova-models"
-                    value={model}
-                    onChange={(event) => setModel(event.target.value)}
-                    placeholder="Model"
-                    spellCheck={false}
-                    className="h-8 min-w-[140px] max-w-[240px] rounded-full border bg-transparent px-3 font-mono text-[12.5px] font-medium outline-none"
-                    style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-                  />
-                  <datalist id="meldova-models">
-                    {models.map((entry) => (
-                      <option key={entry.id} value={entry.id} />
-                    ))}
-                  </datalist>
-                </label>
-
-                <label className="flex min-w-0 items-center">
-                  <span className="sr-only">Provider</span>
-                  <select
-                    aria-label="Provider"
-                    value={providerId}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setProviderId(next);
-                      const remembered = readModelForProvider(next);
-                      const providerDefault = providers.find((p) => p.id === next)?.defaultModel?.trim() || '';
-                      setModel(remembered || providerDefault || '');
-                    }}
-                    className="h-8 max-w-[180px] rounded-full border bg-transparent px-3 pr-7 text-[12.5px] font-medium outline-none"
-                    style={{
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-muted)',
-                      appearance: 'none',
-                      backgroundImage: 'linear-gradient(45deg, transparent 50%, var(--text-faint) 50%), linear-gradient(135deg, var(--text-faint) 50%, transparent 50%)',
-                      backgroundPosition: 'calc(100% - 12px) 50%, calc(100% - 8px) 50%',
-                      backgroundSize: '4px 4px, 4px 4px',
-                      backgroundRepeat: 'no-repeat',
-                    }}
+                <div className="relative" ref={modelPickerRef}>
+                  <button
+                    type="button"
+                    aria-label="Select model"
+                    aria-haspopup="listbox"
+                    aria-expanded={modelPickerOpen}
+                    onClick={() => { setModelPickerOpen((v) => !v); setModelQuery(''); }}
+                    className="flex h-8 min-w-[140px] max-w-[260px] items-center gap-2 rounded-full border bg-transparent px-3 text-left text-[12.5px] font-medium outline-none transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ borderColor: 'var(--border)', color: model ? 'var(--text)' : 'var(--text-muted)' }}
+                    title={model || 'Select model'}
                   >
-                    {providers.length === 0 && <option value="">No providers</option>}
-                    {providers.map((provider) => (
-                      <option key={provider.id} value={provider.id}>{provider.label}</option>
-                    ))}
-                  </select>
-                </label>
+                    <span className="min-w-0 flex-1 truncate font-mono">{model || 'Select model'}</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" style={{ color: 'var(--text-faint)', flexShrink: 0 }} aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+
+                  {modelPickerOpen && (() => {
+                    const providerLabel = providers.find((p) => p.id === providerId)?.label || providerId || 'Provider';
+                    const q = modelQuery.trim().toLowerCase();
+                    const filtered = models.filter((m) => !q || m.id.toLowerCase().includes(q) || (m.label || '').toLowerCase().includes(q));
+                    const recent = readRecentModels().filter((r) => r.providerId === providerId && (!q || r.model.toLowerCase().includes(q)));
+                    const recentIds = new Set(recent.map((r) => r.model));
+                    const rest = filtered.filter((m) => !recentIds.has(m.id));
+                    const pick = (id: string) => {
+                      setModel(id);
+                      if (providerId && id) {
+                        writeModelForProvider(providerId, id);
+                        pushRecentModel({ providerId, model: id, label: providerLabel });
+                      }
+                      setModelPickerOpen(false);
+                      setModelQuery('');
+                    };
+                    return (
+                      <div
+                        className="absolute bottom-full left-0 z-30 mb-2 w-[min(420px,calc(100vw-3rem))] overflow-hidden rounded-[14px] border shadow-lg"
+                        style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)' }}
+                        role="listbox"
+                        aria-label="Models"
+                      >
+                        <div className="border-b p-2" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-elevated) 60%, transparent)' }}>
+                          <div className="flex items-center gap-2 rounded-[10px] border px-3 py-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }}>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" style={{ color: 'var(--text-faint)', flexShrink: 0 }} aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                            <input
+                              autoFocus
+                              value={modelQuery}
+                              onChange={(e) => setModelQuery(e.target.value)}
+                              placeholder="Search models"
+                              className="min-w-0 flex-1 bg-transparent text-[13px] outline-none"
+                              style={{ color: 'var(--text)' }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') { setModelPickerOpen(false); setModelQuery(''); }
+                                if (e.key === 'Enter') {
+                                  const first = (recent[0]?.model) || (filtered[0]?.id);
+                                  if (first) { e.preventDefault(); pick(first); }
+                                }
+                              }}
+                            />
+                            {modelQuery && (
+                              <button type="button" className="text-[11px]" style={{ color: 'var(--text-faint)' }} onClick={() => setModelQuery('')} aria-label="Clear search">×</button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="max-h-[340px] overflow-y-auto p-1.5">
+                          {recent.length > 0 && (
+                            <div className="mb-1">
+                              <div className="px-2 py-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-faint)' }}>Recent</div>
+                              {recent.map((r) => {
+                                const active = r.model === model;
+                                return (
+                                  <button
+                                    key={'recent-' + r.providerId + '-' + r.model}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={active}
+                                    onClick={() => pick(r.model)}
+                                    className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                                    style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 60%, transparent)' : 'transparent' }}
+                                  >
+                                    <span className="w-4 shrink-0 text-center" style={{ color: 'var(--accent)' }}>{active ? '✓' : ''}</span>
+                                    <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--text)' }}>{r.model}</span>
+                                    <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>{providerLabel}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div>
+                            <div className="px-2 py-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-faint)' }}>{providerLabel}</div>
+                            {rest.length === 0 && recent.length === 0 && (
+                              <div className="px-3 py-6 text-center text-[12px]" style={{ color: 'var(--text-faint)' }}>
+                                {models.length === 0 ? 'No models loaded for this provider.' : 'No matching models.'}
+                              </div>
+                            )}
+                            {rest.map((m) => {
+                              const active = m.id === model;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={active}
+                                  onClick={() => pick(m.id)}
+                                  className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                                  style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 60%, transparent)' : 'transparent' }}
+                                >
+                                  <span className="w-4 shrink-0 text-center" style={{ color: 'var(--accent)' }}>{active ? '✓' : ''}</span>
+                                  <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--text)' }}>{m.id}</span>
+                                  <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>{providerLabel}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <SelectMenu
+                  ariaLabel="Provider"
+                  value={providerId || '__none__'}
+                  options={providers.length === 0
+                    ? [{ value: '__none__', label: 'No providers' }]
+                    : providers.map((provider) => ({ value: provider.id, label: provider.label }))}
+                  onChange={(next) => {
+                    if (next === '__none__') return;
+                    setProviderId(next);
+                    const remembered = readModelForProvider(next);
+                    const providerDefault = providers.find((p) => p.id === next)?.defaultModel?.trim() || '';
+                    setModel(remembered || providerDefault || '');
+                  }}
+                />
 
 
-                <select
-                  className="h-8 rounded-full border px-2.5 text-[12.5px] font-medium bg-transparent"
-                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-input)' }}
+                <SelectMenu
+                  ariaLabel="Mode"
                   value={chatMode}
-                  onChange={(e) => setChatMode(e.target.value as 'chat'|'build'|'plan')}
-                  title="Mode"
-                >
-                  <option value="chat">Chat</option>
-                  <option value="build">Build</option>
-                  <option value="plan">Plan</option>
-                </select>
+                  options={[
+                    { value: 'chat', label: 'Chat' },
+                    { value: 'build', label: 'Build' },
+                    { value: 'plan', label: 'Plan' },
+                  ]}
+                  onChange={(v) => setChatMode(v as 'chat' | 'build' | 'plan')}
+                />
                 {chatMode === 'build' && (
-                  <select
-                    className="h-8 rounded-full border px-2.5 text-[12.5px] font-medium bg-transparent"
-                    style={{ borderColor: 'color-mix(in srgb, var(--accent) 35%, var(--border))', color: 'var(--text-muted)', background: 'var(--bg-input)' }}
+                  <SelectMenu
+                    ariaLabel="Build access"
                     value={accessMode}
-                    onChange={(e) => setAccessMode(e.target.value as 'accept-edits'|'full-access')}
-                    title="Accept edits: auto-approve file edits/writes. Auto: full access (auto-approve edits + commands)."
-                  >
-                    <option value="accept-edits">Accept edits</option>
-                    <option value="full-access">Auto (full access)</option>
-                  </select>
+                    options={[
+                      { value: 'accept-edits', label: 'Accept edits' },
+                      { value: 'full-access', label: 'Auto (full access)' },
+                    ]}
+                    onChange={(v) => setAccessMode(v as 'accept-edits' | 'full-access')}
+                  />
                 )}
                 <div className="flex items-center gap-1 rounded-full border px-1.5 h-8" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }} title="Reasoning effort">
                   <button

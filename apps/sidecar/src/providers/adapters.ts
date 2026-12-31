@@ -146,16 +146,30 @@ export class SdkAdapter implements ProviderAdapter {
           ...(this.#config.apiKey ? { Authorization: `Bearer ${this.#config.apiKey}` } : null),
           ...this.#config.headers,
         },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(12000),
       });
       if (!response.ok) return fallback;
-      const body = (await response.json()) as { data?: Array<{ id?: string; name?: string }> };
+      const body = (await response.json()) as { data?: Array<{ id?: string; name?: string; pricing?: { prompt?: string | number; completion?: string | number } }> };
+      const isFree = (entry: { id?: string; name?: string; pricing?: { prompt?: string | number; completion?: string | number } }) => {
+        const id = (entry.id ?? entry.name ?? '').toLowerCase();
+        if (id.includes(':free') || id.endsWith('-free') || id.includes('/free')) return true;
+        const p = entry.pricing;
+        if (p && (p.prompt === 0 || p.prompt === '0') && (p.completion === 0 || p.completion === '0')) return true;
+        return false;
+      };
       const models = (body.data ?? [])
-        .map((entry) => entry.id ?? entry.name)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
-        .sort()
-        .slice(0, 200)
-        .map<ModelSummary>((id) => ({ id, label: null, capabilities: capabilitiesFor(this.kind) }));
+        .map((entry) => {
+          const id = entry.id ?? entry.name;
+          if (typeof id !== 'string' || id.length === 0) return null;
+          return { id, label: typeof entry.name === 'string' && entry.name !== id ? entry.name : null, free: isFree(entry) };
+        })
+        .filter((m): m is { id: string; label: string | null; free: boolean } => !!m)
+        .sort((a, b) => {
+          if (a.free !== b.free) return a.free ? -1 : 1;
+          return a.id.localeCompare(b.id);
+        })
+        .slice(0, 2000)
+        .map<ModelSummary>((m) => ({ id: m.id, label: m.label, capabilities: capabilitiesFor(this.kind) }));
       return models.length > 0 ? models : fallback;
     } catch {
       // A model list is a convenience; failing it must not break the chat.
@@ -182,10 +196,22 @@ export class SdkAdapter implements ProviderAdapter {
 
     const result = streamText({
       model,
-      messages: options.messages.map((message) => ({
-        role: message.role,
-        content: message.content,
-      })),
+      messages: options.messages.map((message) => {
+        const attachments = (message.attachments ?? []).filter((a) => typeof a.dataUrl === 'string' && a.dataUrl.startsWith('data:image/'));
+        if (message.role === 'user' && attachments.length > 0) {
+          return {
+            role: 'user' as const,
+            content: [
+              { type: 'text' as const, text: message.content },
+              ...attachments.map((a) => ({ type: 'image' as const, image: a.dataUrl })),
+            ],
+          };
+        }
+        return {
+          role: message.role,
+          content: message.content,
+        };
+      }) as any,
       abortSignal: options.signal,
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(options.maxTokens !== undefined ? { maxOutputTokens: options.maxTokens } : {}),

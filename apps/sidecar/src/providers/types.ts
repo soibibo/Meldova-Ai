@@ -7,9 +7,16 @@
  */
 import type { ProviderKind } from '@meldova/shared';
 
+export interface ChatAttachment {
+  name: string;
+  dataUrl: string;
+  type: string;
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
 }
 
 export interface Capabilities {
