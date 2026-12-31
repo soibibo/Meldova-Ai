@@ -61,6 +61,30 @@ function readModelForProvider(provider: string): string {
 }
 
 
+function langFromPath(path: string): string {
+  const p = (path || '').toLowerCase();
+  const ext = p.includes('.') ? (p.split('.').pop() || '') : '';
+  const map: Record<string, string> = {
+    ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mjs: 'javascript', cjs: 'javascript',
+    rs: 'rust', py: 'python', rb: 'ruby', go: 'go', java: 'java', kt: 'kotlin', swift: 'swift',
+    c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', cs: 'csharp',
+    json: 'json', yaml: 'yaml', yml: 'yaml', toml: 'toml', xml: 'xml', svg: 'xml',
+    html: 'html', htm: 'html', css: 'css', scss: 'scss', less: 'less',
+    md: 'markdown', mdx: 'markdown', sql: 'sql', sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell',
+    php: 'php', vue: 'vue', svelte: 'svelte', dart: 'dart', lua: 'lua',
+    dockerfile: 'dockerfile', makefile: 'makefile',
+  };
+  const name = p.split('/').pop() || p.split('\\').pop() || '';
+  if (name === 'dockerfile') return 'dockerfile';
+  if (name === 'makefile') return 'makefile';
+  return map[ext] || '';
+}
+
+function clipText(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return s.slice(0, max) + '\n… (truncated)';
+}
+
 function formatToolResult(name: string, args: any, result: any): string {
   if (!result) return String(name);
   if (result.error) return String(result.error);
@@ -977,54 +1001,57 @@ export default function Chat() {
                                   </summary>
                                   {hasDetails && (
                                     <div className="pb-2 pl-6 pr-1">
-                                      <div className="rounded-[8px] border px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-input) 90%, black)', color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
+                                      <div className="overflow-hidden rounded-[8px] border" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-input) 92%, black)' }}>
+                                        {filePath && !isCmd && (
+                                          <div className="border-b px-3 py-1.5 font-mono text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--text-faint)', background: 'color-mix(in srgb, var(--bg-elevated) 70%, transparent)' }}>
+                                            {filePath}
+                                          </div>
+                                        )}
                                         {isCmd ? (
-                                          <>
+                                          <div className="px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
                                             {commandLine && <div><span style={{ color: 'var(--ok)' }}>$ </span><span style={{ color: 'var(--text)' }}>{commandLine}</span></div>}
                                             {outputLine ? <div className={commandLine ? 'mt-1.5' : ''}>{outputLine}</div> : (!running && <div style={{ color: 'var(--text-faint)' }}>{result?.exitCode === 0 ? '(no output)' : '(completed)'}</div>)}
-                                          </>
+                                          </div>
                                         ) : a.name === 'write_file' ? (
-                                          <>
-                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
-                                            {typeof args?.content === 'string' && args.content.length > 0 ? (
-                                              <pre className="mt-1.5 max-h-[320px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: 'var(--text)' }}>
-                                                {args.content.length > 12000 ? args.content.slice(0, 12000) + '\n… (truncated)' : args.content}
-                                              </pre>
-                                            ) : (
-                                              outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>
-                                            )}
-                                          </>
+                                          typeof args?.content === 'string' && args.content.length > 0 ? (
+                                            <div className="max-h-[340px] overflow-auto text-[12px] [&_.md]:gap-0 [&_.md]:text-[12px] [&_.md-code]:m-0 [&_.md-code]:rounded-none [&_.md-code]:border-0 [&_.md-code]:shadow-none">
+                                              <MarkdownView text={`\`\`\`${langFromPath(filePath)}\n${clipText(String(args.content), 12000)}\n\`\`\``} />
+                                            </div>
+                                          ) : (
+                                            <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine || '(no content)'}</div>
+                                          )
                                         ) : a.name === 'edit_file' ? (
-                                          <>
-                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
+                                          <div className="max-h-[340px] overflow-auto font-mono text-[12px] leading-relaxed">
                                             {typeof args?.oldString === 'string' && args.oldString.length > 0 && (
-                                              <pre className="mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: '#d46a6a' }}>
-                                                {'- ' + (args.oldString.length > 6000 ? args.oldString.slice(0, 6000) + '\n… (truncated)' : args.oldString).split('\n').join('\n- ')}
-                                              </pre>
+                                              <div style={{ background: 'color-mix(in srgb, #d46a6a 10%, transparent)' }}>
+                                                <div className="px-3 py-1 text-[10px] uppercase tracking-[0.04em]" style={{ color: '#d46a6a', borderBottom: '1px solid color-mix(in srgb, #d46a6a 20%, transparent)', background: 'color-mix(in srgb, #d46a6a 8%, transparent)' }}>removed</div>
+                                                <pre className="m-0 overflow-auto px-3 py-2 whitespace-pre-wrap break-words" style={{ color: '#f0a8a8' }}>
+                                                  {clipText(String(args.oldString), 6000).split('\n').map((line, i) => (
+                                                    <div key={i} style={{ background: 'color-mix(in srgb, #d46a6a 8%, transparent)' }}><span style={{ color: '#d46a6a', userSelect: 'none' }}>- </span>{line}</div>
+                                                  ))}
+                                                </pre>
+                                              </div>
                                             )}
                                             {typeof args?.newString === 'string' && args.newString.length > 0 && (
-                                              <pre className="mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: '#4fbf7a' }}>
-                                                {'+ ' + (args.newString.length > 6000 ? args.newString.slice(0, 6000) + '\n… (truncated)' : args.newString).split('\n').join('\n+ ')}
-                                              </pre>
+                                              <div style={{ background: 'color-mix(in srgb, #4fbf7a 8%, transparent)', borderTop: (typeof args?.oldString === 'string' && args.oldString.length > 0) ? '1px solid var(--border)' : 'none' }}>
+                                                <div className="px-3 py-1 text-[10px] uppercase tracking-[0.04em]" style={{ color: '#4fbf7a', borderBottom: '1px solid color-mix(in srgb, #4fbf7a 18%, transparent)', background: 'color-mix(in srgb, #4fbf7a 6%, transparent)' }}>added</div>
+                                                <pre className="m-0 overflow-auto px-3 py-2 whitespace-pre-wrap break-words" style={{ color: '#b7e3c2' }}>
+                                                  {clipText(String(args.newString), 6000).split('\n').map((line, i) => (
+                                                    <div key={i} style={{ background: 'color-mix(in srgb, #4fbf7a 6%, transparent)' }}><span style={{ color: '#4fbf7a', userSelect: 'none' }}>+ </span>{line}</div>
+                                                  ))}
+                                                </pre>
+                                              </div>
                                             )}
-                                            {!args?.oldString && !args?.newString && outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>}
-                                          </>
-                                        ) : a.name === 'read_file' ? (
-                                          <>
-                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
-                                            {typeof result?.content === 'string' && result.content.length > 0 ? (
-                                              <pre className="mt-1.5 max-h-[240px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: 'var(--text-muted)' }}>
-                                                {result.content.length > 8000 ? result.content.slice(0, 8000) + '\n… (truncated)' : result.content}
-                                              </pre>
-                                            ) : (
-                                              outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>
-                                            )}
-                                          </>
+                                            {!args?.oldString && !args?.newString && outputLine && <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine}</div>}
+                                          </div>
+                                        ) : a.name === 'read_file' && typeof result?.content === 'string' && result.content.length > 0 ? (
+                                          <div className="max-h-[260px] overflow-auto text-[12px] [&_.md]:gap-0 [&_.md]:text-[12px] [&_.md-code]:m-0 [&_.md-code]:rounded-none [&_.md-code]:border-0 [&_.md-code]:shadow-none">
+                                            <MarkdownView text={`\`\`\`${langFromPath(filePath)}\n${clipText(String(result.content), 8000)}\n\`\`\``} />
+                                          </div>
                                         ) : (
-                                          <>
-                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
-                                            {outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>}
-                                          </>
+                                          <div className="px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
+                                            {outputLine || '(no output)'}
+                                          </div>
                                         )}
                                       </div>
                                     </div>
