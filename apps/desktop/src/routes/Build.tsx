@@ -381,7 +381,6 @@ function simpleDiff(a: string, b: string) {
   const al = a.split('\n');
   const bl = b.split('\n');
   const out: { kind: 'same'|'add'|'del'; text: string }[] = [];
-  const max = Math.max(al.length, bl.length);
   let i=0,j=0;
   while (i < al.length || j < bl.length) {
     if (i < al.length && j < bl.length && al[i] === bl[j]) { out.push({kind:'same', text: al[i] ?? ''}); i++; j++; continue; }

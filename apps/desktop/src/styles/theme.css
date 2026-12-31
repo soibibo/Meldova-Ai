@@ -52,6 +52,7 @@
   --md-code-string: #97c991;
   --md-code-number: #e0bc72;
   --md-code-fn: #86bce6;
+  --md-code-variable: #d7c9a7;
 
   color-scheme: dark;
 }
@@ -98,6 +99,7 @@
     --md-code-string: #2f6b34;
     --md-code-number: #7a5410;
     --md-code-fn: #1f5f92;
+    --md-code-variable: #6a5a3a;
 
     color-scheme: light;
   }
@@ -208,9 +210,9 @@
     border: 1px solid var(--border);
     background: var(--bg-elevated);
     color: var(--text);
-    padding: 0.45rem 0.8rem;
-    font-size: 12px;
-    font-weight: 500;
+    padding: 0.5rem 0.9rem;
+    font-size: 13px;
+    font-weight: 600;
     line-height: 1.2;
     cursor: pointer;
     white-space: nowrap;
@@ -297,8 +299,8 @@
     border: 1px solid var(--border);
     background: var(--bg-input);
     color: var(--text);
-    padding: 0.5rem 0.7rem;
-    font-size: 12px;
+    padding: 0.58rem 0.75rem;
+    font-size: 13px;
     line-height: 1.3;
     outline: none;
     transition:
@@ -338,7 +340,7 @@
     color: var(--text-faint);
     padding: 0 6px;
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 18px;
     box-shadow: 0 1px 0 var(--border);
   }
@@ -349,9 +351,9 @@
     gap: 0.35rem;
     border-radius: 999px;
     border: 1px solid var(--border);
-    padding: 0.16rem 0.55rem;
-    font-size: 10.5px;
-    font-weight: 500;
+    padding: 0.2rem 0.6rem;
+    font-size: 11.5px;
+    font-weight: 600;
     letter-spacing: 0.01em;
     color: var(--text-muted);
     background: color-mix(in srgb, var(--bg-panel) 70%, transparent);
@@ -573,45 +575,60 @@
 
   /* Fenced code, with its own header bar for language and copy. */
   .md-code {
-    border: 1px solid var(--border);
-    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
     overflow: hidden;
     background: var(--bg-input);
-    box-shadow: none;
+    box-shadow: var(--shadow-sm);
+    margin: 0.35em 0;
   }
 
   .md-code-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5em;
-    padding: 0.25em 0.45em 0.25em 0.75em;
+    gap: 0.75em;
+    padding: 0.45em 0.55em 0.45em 0.85em;
     border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg-panel) 85%, transparent);
-    min-height: 34px;
+    background: color-mix(in srgb, var(--bg-elevated) 88%, var(--bg-hover));
+    min-height: 38px;
   }
 
   .md-code-lang {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
     font-family: var(--font-mono);
-    font-size: 10.5px;
-    letter-spacing: 0.04em;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
     text-transform: lowercase;
-    color: var(--text-faint);
+    color: var(--text-muted);
+  }
+  .md-code-lang::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    flex-shrink: 0;
   }
 
   .md-code pre {
     margin: 0;
-    padding: 0.85em 0.95em;
+    padding: 1em 1.1em;
     overflow-x: auto;
     background: transparent;
   }
 
   .md-code pre code {
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.65;
+    font-size: 12.5px;
+    line-height: 1.7;
     color: var(--text);
     white-space: pre;
+    display: block;
   }
 
   /*
@@ -622,20 +639,24 @@
   .md .hljs-selector-tag,
   .md .hljs-built_in,
   .md .hljs-type,
-  .md .hljs-name {
+  .md .hljs-doctag,
+  .md .hljs-name,
+  .md .hljs-link {
     color: var(--md-code-keyword);
   }
 
   .md .hljs-string,
   .md .hljs-attr,
   .md .hljs-template-tag,
-  .md .hljs-addition {
+  .md .hljs-addition,
+  .md .hljs-regexp {
     color: var(--md-code-string);
   }
 
   .md .hljs-number,
   .md .hljs-literal,
   .md .hljs-symbol,
+  .md .hljs-bullet,
   .md .hljs-meta {
     color: var(--md-code-number);
   }
@@ -649,17 +670,30 @@
 
   .md .hljs-title,
   .md .hljs-title.function_,
+  .md .hljs-title.class_,
   .md .hljs-section,
   .md .hljs-selector-id,
-  .md .hljs-selector-class {
+  .md .hljs-selector-class,
+  .md .hljs-function .hljs-title {
     color: var(--md-code-fn);
   }
 
   .md .hljs-variable,
+  .md .hljs-template-variable,
   .md .hljs-property,
-  .md .hljs-params,
-  .md .hljs-template-variable {
-    color: var(--text);
+  .md .hljs-attribute,
+  .md .hljs-params {
+    color: var(--md-code-variable);
+  }
+
+  .md .hljs-operator,
+  .md .hljs-punctuation,
+  .md .hljs-subst {
+    color: var(--text-muted);
+  }
+
+  .md .hljs-tag {
+    color: var(--md-code-keyword);
   }
 
   .md .hljs-emphasis {
@@ -667,7 +701,7 @@
   }
 
   .md .hljs-strong {
-    font-weight: 600;
+    font-weight: 700;
   }
 }
 

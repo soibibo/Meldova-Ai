@@ -207,7 +207,7 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
               <p className="m-0 text-[13px] font-medium" style={{ color: 'var(--text-muted)' }}>
                 No matching command
               </p>
-              <p className="mb-0 mt-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+              <p className="mb-0 mt-1 text-[13px]" style={{ color: 'var(--text-faint)' }}>
                 Try a different search term.
               </p>
             </div>
@@ -254,7 +254,7 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
                   </span>
                   <span className="min-w-0 flex-1 truncate">{action.label}</span>
                   {action.hint && (
-                    <span className="max-w-[48%] truncate text-[11px]" style={{ color: 'var(--text-faint)' }}>
+                    <span className="max-w-[48%] truncate text-[12px]" style={{ color: 'var(--text-faint)' }}>
                       {action.hint}
                     </span>
                   )}
@@ -265,7 +265,7 @@ export function CommandPalette({ open, onClose, onNavigate, setTheme, restartSid
         </div>
 
         <div
-          className="flex items-center gap-4 border-t px-4 py-2.5 text-[10.5px]"
+          className="flex items-center gap-4 border-t px-4 py-2.5 text-[11.5px]"
           style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-panel) 80%, transparent)', color: 'var(--text-faint)' }}
         >
           <span className="flex items-center gap-1.5">

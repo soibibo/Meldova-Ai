@@ -11,3 +11,16 @@ createRoot(container).render(
     <App />
   </StrictMode>,
 );
+
+const hideSplash = () => {
+  const splash = document.getElementById('splash');
+  if (!splash) return;
+  splash.classList.add('splash-hide');
+  window.setTimeout(() => splash.remove(), 320);
+};
+
+requestAnimationFrame(() => {
+  requestAnimationFrame(() => {
+    window.setTimeout(hideSplash, 350);
+  });
+});

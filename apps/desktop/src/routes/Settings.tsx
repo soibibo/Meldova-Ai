@@ -47,7 +47,7 @@ export default function Settings() {
                 }}
               >
                 <span className="text-[13px] font-medium">{section.label}</span>
-                <span className="text-[10.5px]" style={{ color: 'var(--text-faint)' }}>
+                <span className="text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
                   {section.hint}
                 </span>
               </button>
@@ -93,7 +93,7 @@ function Card({ title, description, children }: { title: string; description?: s
           {title}
         </h3>
         {description && (
-          <p className="m-0 text-[12px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          <p className="m-0 text-[13px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
             {description}
           </p>
         )}
@@ -146,7 +146,7 @@ function Appearance({ mode, setTheme }: { mode: ThemeMode; setTheme: (m: ThemeMo
               </span>
               <div>
                 <span className="block text-[13px] font-medium">{option.label}</span>
-                <span className="mt-0.5 block text-[11px]" style={{ color: 'var(--text-faint)' }}>
+                <span className="mt-0.5 block text-[12px]" style={{ color: 'var(--text-faint)' }}>
                   {option.hint}
                 </span>
               </div>
@@ -165,7 +165,7 @@ function Copyable({ label, value }: { label: string; value: string }) {
       <span className="section-label">{label}</span>
       <div className="flex items-center gap-2">
         <code
-          className="selectable flex-1 truncate rounded-[10px] border px-3 py-2 font-mono text-[11.5px]"
+          className="selectable flex-1 truncate rounded-[10px] border px-3 py-2 font-mono text-[12.5px]"
           style={{ borderColor: 'var(--border)', background: 'var(--bg-input)', color: 'var(--text)' }}
         >
           {value}
@@ -228,7 +228,7 @@ function Diagnostics({
             <span style={{ color: 'var(--border-strong)' }} aria-hidden="true">/</span>
             <span className="min-w-0 truncate" style={{ color: 'var(--text-muted)' }}>{status.detail}</span>
           </div>
-          <dl className="grid grid-cols-[160px_1fr] gap-x-3 gap-y-2.5 text-[12px]">
+          <dl className="grid grid-cols-[160px_1fr] gap-x-3 gap-y-2.5 text-[13px]">
             <dt style={{ color: 'var(--text-faint)' }}>Protocol</dt>
             <dd className="m-0 font-mono" style={{ color: 'var(--text)' }}>{sidecar?.ready ? `v${sidecar.ready.protocolVersion}` : '-'}</dd>
             <dt style={{ color: 'var(--text-faint)' }}>Sidecar version</dt>
@@ -271,7 +271,7 @@ function Diagnostics({
               Test round trip
             </button>
             {ping && (
-              <span className="self-center text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="self-center text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
                 {ping}
               </span>
             )}
@@ -281,7 +281,7 @@ function Diagnostics({
 
       <Card title="Storage" description="Local files. No provider key is ever written to them.">
         {infoError ? (
-          <p className="m-0 text-[12px]" style={{ color: 'var(--danger)' }}>
+          <p className="m-0 text-[13px]" style={{ color: 'var(--danger)' }}>
             {infoError}
           </p>
         ) : info ? (
@@ -295,7 +295,7 @@ function Diagnostics({
             </button>
           </div>
         ) : (
-          <p className="m-0 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+          <p className="m-0 text-[13px]" style={{ color: 'var(--text-faint)' }}>
             Reading app paths...
           </p>
         )}
@@ -318,7 +318,7 @@ function Diagnostics({
       </Card>
 
       {info && (
-        <p className="m-0 px-1 text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
+        <p className="m-0 px-1 text-[12.5px]" style={{ color: 'var(--text-faint)' }}>
           Meldova {info.version} · Tauri {info.tauriVersion} · {info.platform}/{info.arch}
         </p>
       )}
@@ -387,13 +387,13 @@ function WorkspaceSettings() {
             </label>
             <label className="flex flex-col gap-1.5">
               <span className="section-label">Folder path</span>
-              <input className="field font-mono text-[11.5px]" value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\Users\you\projects\my-app" />
+              <input className="field font-mono text-[12.5px]" value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\Users\you\projects\my-app" />
             </label>
           </div>
-          {err && <p className="m-0 text-[12px]" style={{ color: 'var(--danger)' }}>{err}</p>}
+          {err && <p className="m-0 text-[13px]" style={{ color: 'var(--danger)' }}>{err}</p>}
           <div className="flex items-center gap-2">
             <button type="button" className="btn btn-primary h-9" onClick={add}>Add project</button>
-            <span className="text-[11.5px]" style={{ color: 'var(--text-faint)' }}>Use a local folder path from this machine.</span>
+            <span className="text-[12.5px]" style={{ color: 'var(--text-faint)' }}>Use a local folder path from this machine.</span>
           </div>
         </div>
       </Card>
@@ -406,7 +406,7 @@ function WorkspaceSettings() {
               <div key={project.id} className="flex items-center gap-3 rounded-[12px] border px-3 py-3" style={{ borderColor: active ? 'color-mix(in srgb, var(--accent) 30%, var(--border))' : 'var(--border)', background: active ? 'var(--accent-soft)' : 'var(--bg-input)' }}>
                 <button type="button" className="flex min-w-0 flex-1 flex-col text-left" onClick={() => setActiveId(project.id)} title="Set as active project">
                   <span className="truncate text-[13px] font-medium" style={{ color: 'var(--text)' }}>{project.name}</span>
-                  <span className="truncate font-mono text-[11px]" style={{ color: 'var(--text-faint)' }}>{project.path}</span>
+                  <span className="truncate font-mono text-[12px]" style={{ color: 'var(--text-faint)' }}>{project.path}</span>
                 </button>
                 {active && <span className="badge badge-accent">Active</span>}
                 <button type="button" className="btn btn-ghost h-8 px-2.5" onClick={() => {

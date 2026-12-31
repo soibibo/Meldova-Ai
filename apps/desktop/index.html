@@ -5,8 +5,51 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>Meldova</title>
+    <style>
+      #splash {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: #141312;
+        color: #eceae5;
+        font-family: 'Segoe UI', system-ui, sans-serif;
+        transition: opacity 260ms ease, visibility 260ms ease;
+      }
+      #splash.splash-hide {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      #splash-logo {
+        width: 84px;
+        height: 84px;
+        border-radius: 22px;
+        box-shadow: 0 18px 60px rgba(0,0,0,0.35);
+        animation: splash-pulse 1.8s ease-in-out infinite;
+      }
+      #splash-name {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: #b0aca4;
+      }
+      @keyframes splash-pulse {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(0.985); opacity: 0.88; }
+      }
+    </style>
   </head>
   <body>
+    <div id="splash" aria-label="Loading Meldova">
+      <img id="splash-logo" src="/logo.png" alt="Meldova" />
+      <div id="splash-name">Meldova</div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

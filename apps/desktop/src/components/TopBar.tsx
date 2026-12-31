@@ -14,24 +14,6 @@ interface TopBarProps {
   onOpenPalette: () => void;
 }
 
-function StatusPill({ status, error }: { status: SidecarStatus | null; error: string | null }) {
-  const { label, color, detail } = describeStatus(status, error);
-  return (
-    <span
-      className="hidden h-8 items-center gap-2 rounded-full border px-3 text-[11px] md:inline-flex"
-      title={detail}
-      style={{
-        borderColor: 'var(--border)',
-        background: 'color-mix(in srgb, var(--bg-elevated) 80%, transparent)',
-        color: 'var(--text-muted)',
-      }}
-    >
-      <span className="glow-dot" style={{ color }} aria-hidden="true" />
-      <span className="max-w-[160px] truncate">{label}</span>
-    </span>
-  );
-}
-
 export function describeStatus(
   status: SidecarStatus | null,
   error: string | null,
@@ -67,8 +49,8 @@ const THEME_LABEL = { system: 'Theme: follow system', dark: 'Theme: dark', light
 
 export const TopBar = memo(function TopBar({
   route,
-  status,
-  statusError,
+  status: _status,
+  statusError: _statusError,
   themeMode,
   onCycleTheme,
   onOpenPalette,
@@ -103,7 +85,7 @@ export const TopBar = memo(function TopBar({
               Phase {route.phase}
             </span>
           )}
-          <span className="hidden truncate text-[11px] sm:inline" style={{ color: 'var(--text-faint)' }}>
+          <span className="hidden truncate text-[13px] sm:inline" style={{ color: 'var(--text-faint)' }}>
             {route.hint}
           </span>
         </div>
@@ -115,7 +97,7 @@ export const TopBar = memo(function TopBar({
         type="button"
         onClick={onOpenPalette}
         className={cn(
-          'group flex h-8 items-center gap-2 rounded-[8px] border px-2.5 text-[12px] transition-colors',
+          'group flex h-8 items-center gap-2 rounded-[8px] border px-2.5 text-[13px] transition-colors',
           'hover:bg-[var(--bg-hover)]',
         )}
         style={{

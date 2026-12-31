@@ -319,7 +319,7 @@ const agentToolResult: Handler = (raw) => {
   const parsed = AgentToolResultParams.safeParse(raw);
   if (!parsed.success) throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Invalid tool result', parsed.error.issues);
   if (!agent) throw new RpcError(RPC_ERRORS.INTERNAL, 'Sidecar not ready: handshake first');
-  return agent.provideToolResult(parsed.data.sessionId, parsed.data.toolCallId, { approved: parsed.data.approved, result: parsed.data.result, error: parsed.data.error });
+  return agent.provideToolResult(parsed.data.sessionId, parsed.data.toolCallId, { approved: parsed.data.approved, result: parsed.data.result ?? undefined, error: parsed.data.error ?? undefined });
 };
 
 const modelsList: Handler = async (raw) => {

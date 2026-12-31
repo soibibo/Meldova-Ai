@@ -12,11 +12,24 @@ export interface ChatAttachment {
   type: string;
 }
 
+export interface ChatActivity {
+  id: string;
+  kind: 'tool' | 'status';
+  name?: string;
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+  startedAt: number;
+  endedAt?: number;
+  meta?: Record<string, unknown>;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   attachments?: ChatAttachment[];
+  activities?: ChatActivity[];
   /** True while deltas are still arriving for this message. */
   streaming: boolean;
   /** Set when the turn that produced it failed. */
@@ -37,6 +50,8 @@ export type ChatAction =
   | { type: 'started'; streamId: string; assistantId: string }
   | { type: 'bind'; streamId: string }
   | { type: 'delta'; streamId: string; text: string }
+  | { type: 'activity-add'; streamId: string; activity: ChatActivity }
+  | { type: 'activity-update'; streamId: string; id: string; patch: Partial<ChatActivity> }
   | { type: 'finish'; streamId: string; cancelled: boolean; finishReason?: string | null }
   | { type: 'error'; streamId: string; code: string; message: string; retryAfterMs: number | null }
   | { type: 'cancel-requested' };
@@ -110,6 +125,30 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         activeStreamId: state.activeStreamId === 'pending' || state.activeStreamId === null ? action.streamId : state.activeStreamId,
         messages: updated,
       };
+    }
+
+    case 'activity-add': {
+      const index = streamingIndex(state);
+      if (index === -1) return state;
+      const target = state.messages[index];
+      if (!target) return state;
+      if (!canAcceptStream(state, action.streamId)) return state;
+      const updated = [...state.messages];
+      const activities = [...(target.activities ?? []), action.activity];
+      updated[index] = { ...target, activities };
+      return { ...state, messages: updated, activeStreamId: state.activeStreamId === 'pending' || state.activeStreamId === null ? action.streamId : state.activeStreamId };
+    }
+
+    case 'activity-update': {
+      const index = streamingIndex(state);
+      if (index === -1) return state;
+      const target = state.messages[index];
+      if (!target) return state;
+      if (!canAcceptStream(state, action.streamId)) return state;
+      const updated = [...state.messages];
+      const activities = (target.activities ?? []).map((a) => a.id === action.id ? { ...a, ...action.patch } : a);
+      updated[index] = { ...target, activities };
+      return { ...state, messages: updated };
     }
 
     case 'finish': {

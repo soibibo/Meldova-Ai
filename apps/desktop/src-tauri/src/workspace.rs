@@ -2,6 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -84,12 +87,18 @@ fn ensure_inside(project_root: &Path, resolved: &Path) -> AppResult<()> {
 pub fn read_file(project_root: &Path, path: &str) -> AppResult<Value> {
     let full = resolve_inside_project(project_root, path)?;
     let meta = fs::metadata(&full).map_err(|e| AppError::Internal(format!("read metadata failed: {e}")))?;
+    if meta.is_dir() {
+        return Err(AppError::Invalid(format!(
+            "Path is a directory, not a file: {}. Use list_dir to inspect directory contents.",
+            full.display()
+        )));
+    }
     if meta.len() > 2_000_000 {
         return Err(AppError::Invalid("File too large to read (2MB limit)".into()));
     }
     let bytes = fs::read(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
     let content = String::from_utf8_lossy(&bytes).to_string();
-    Ok(json!({ "path": full.display().to_string(), "content": content }))
+    Ok(json!({ "path": full.display().to_string(), "content": content, "bytes": bytes.len() }))
 }
 
 pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
@@ -145,11 +154,31 @@ pub fn restore_checkpoint(record: &CheckpointRecord) -> AppResult<()> {
     Ok(())
 }
 
+fn line_count(s: &str) -> i64 {
+    if s.is_empty() { 0 } else { s.lines().count() as i64 }
+}
+
 pub fn write_file(project_root: &Path, path: &str, content: &str) -> AppResult<Value> {
     let full = resolve_inside_project(project_root, path)?;
+    let old = fs::read_to_string(&full).ok();
+    let existed = full.exists();
     if let Some(parent) = full.parent() { fs::create_dir_all(parent).map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?; }
     fs::write(&full, content).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
-    Ok(json!({ "path": full.display().to_string(), "bytes": content.as_bytes().len() }))
+    let (added, removed) = match old {
+        Some(prev) => {
+            let a = line_count(content);
+            let r = line_count(&prev);
+            ((a - r).max(0), (r - a).max(0))
+        }
+        None => (line_count(content), 0),
+    };
+    Ok(json!({
+        "path": full.display().to_string(),
+        "bytes": content.as_bytes().len(),
+        "existed": existed,
+        "added": added,
+        "removed": removed
+    }))
 }
 
 pub fn edit_file(project_root: &Path, path: &str, old_string: &str, new_string: &str, replace_all: bool) -> AppResult<Value> {
@@ -159,9 +188,19 @@ pub fn edit_file(project_root: &Path, path: &str, old_string: &str, new_string: 
     let count = original.matches(old_string).count();
     if count == 0 { return Err(AppError::Invalid("oldString not found".into())); }
     if count > 1 && !replace_all { return Err(AppError::Invalid(format!("oldString matched {count} times; provide more context or set replaceAll"))); }
+    let replacements = if replace_all { count } else { 1 };
     let updated = if replace_all { original.replace(old_string, new_string) } else { original.replacen(old_string, new_string, 1) };
+    let old_lines = line_count(old_string) * (replacements as i64);
+    let new_lines = line_count(new_string) * (replacements as i64);
+    let added = (new_lines - old_lines).max(0);
+    let removed = (old_lines - new_lines).max(0);
     fs::write(&full, &updated).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
-    Ok(json!({ "path": full.display().to_string(), "replacements": if replace_all { count } else { 1 } }))
+    Ok(json!({
+        "path": full.display().to_string(),
+        "replacements": replacements,
+        "added": added,
+        "removed": removed
+    }))
 }
 
 pub fn search_in_files(project_root: &Path, query: &str, max_results: usize) -> AppResult<Value> {
@@ -202,6 +241,11 @@ pub fn run_command(project_root: &Path, command: &str, timeout_ms: u64, backgrou
     let mut cmd = Command::new("powershell");
     cmd.arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(command);
     cmd.current_dir(project_root);
+    #[cfg(windows)]
+    {
+        // Prevent a console window flashing/popping up when the agent runs commands.
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
 
     if background {
         let child = cmd.spawn().map_err(|e| AppError::Internal(format!("command failed to start: {e}")))?;

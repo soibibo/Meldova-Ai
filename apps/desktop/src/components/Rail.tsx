@@ -26,7 +26,7 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
     >
       <div className="mb-5 mt-1 flex flex-col items-center gap-2">
         <div
-          className="flex h-9 w-9 items-center justify-center rounded-[10px] text-[14px] font-semibold tracking-tight"
+          className="flex h-9 w-9 items-center justify-center rounded-[10px] text-[15px] font-bold tracking-tight"
           style={{
             background: 'var(--accent-soft)',
             color: 'var(--accent)',
@@ -49,7 +49,7 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
                 aria-hidden="true"
               />
             )}
-            <span className="section-label mb-1.5 mt-1 px-1 text-[8px] tracking-[0.16em]">
+            <span className="section-label mb-1.5 mt-1 px-1 text-[9px] tracking-[0.16em]">
               {group.title}
             </span>
             <div className="flex w-full flex-col items-center gap-1">
@@ -84,9 +84,9 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
                       )}
                       style={{ color: isActive ? 'var(--accent)' : undefined }}
                     >
-                      <Icon size={18} />
+                      <Icon size={19} />
                     </span>
-                    <span className="text-[9.5px] font-medium leading-none tracking-[0.01em]">
+                    <span className="text-[11px] font-semibold leading-none tracking-[0.01em]">
                       {route.label}
                     </span>
                     {isActive && (
@@ -113,7 +113,7 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
 
       <div className="mt-3 flex flex-col items-center gap-1 pt-3">
         <div className="h-px w-8" style={{ background: 'var(--border)' }} aria-hidden="true" />
-        <span className="mt-2 text-[9px] font-medium tracking-[0.08em]" style={{ color: 'var(--text-faint)' }}>
+        <span className="mt-2 text-[10px] font-semibold tracking-[0.08em]" style={{ color: 'var(--text-faint)' }}>
           v0.1
         </span>
       </div>

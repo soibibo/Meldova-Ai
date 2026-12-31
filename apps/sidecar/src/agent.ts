@@ -80,21 +80,35 @@ export class AgentRunner {
         if (session.cancelled) break;
         this.#events.status({ sessionId: session.id, state: 'thinking', step, message: `Step ${step + 1}` });
 
-        let reply = await this.#complete(adapter, model, messages, params.reasoning, session);
+        let { text: reply, emitted } = await this.#complete(adapter, model, messages, params.reasoning, session);
         if (session.cancelled) break;
 
         // Some models/router routes return empty stop; retry once with a nudge.
         if (!reply.trim()) {
           this.#events.status({ sessionId: session.id, state: 'thinking', step, message: 'Retrying empty response...' });
-          const nudge = [...messages, { role: 'user' as const, content: 'Continue. Reply with the next action or answer. If you need to inspect the project, use a tool call.' }];
-          reply = await this.#complete(adapter, model, nudge, params.reasoning, session);
+          const retry = await this.#complete(adapter, model, [...messages, { role: 'user' as const, content: 'Continue. Reply with the next action or answer. If you need to inspect the project, use a tool call.' }], params.reasoning, session);
+          reply = retry.text;
+          emitted = retry.emitted;
           if (session.cancelled) break;
         }
 
         const tool = parseToolCall(reply);
         if (!tool) {
+          const looksLikeTool = /```(?:tool|json)?\s*\{[\s\S]*"name"\s*:/i.test(reply) || /\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(?:args|arguments|parameters|input)"/i.test(reply);
+          if (looksLikeTool) {
+            const malformedAttempts = (messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('TOOL_PARSE_ERROR')).length);
+            messages.push({ role: 'assistant', content: reply });
+            if (malformedAttempts < 2) {
+              this.#events.status({ sessionId: session.id, state: 'thinking', step, message: 'Retrying malformed tool call...' });
+              messages.push({ role: 'user', content: 'TOOL_PARSE_ERROR: Your tool call could not be parsed. Reply with EXACTLY one valid tool block and nothing else. Use this format:\n```tool\n{"name":"TOOL_NAME","args":{...}}\n```' });
+              continue;
+            }
+            this.#events.error({ sessionId: session.id, code: 'tool_parse_error', message: 'Model returned a malformed tool call that could not be parsed. Please retry.' });
+            return;
+          }
           if (reply.trim()) {
-            this.#events.delta({ sessionId: session.id, text: reply });
+            const unsent = reply.slice(emitted.length);
+            if (unsent) this.#events.delta({ sessionId: session.id, text: unsent });
             messages.push({ role: 'assistant', content: reply });
             this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'stop' });
           } else {
@@ -103,8 +117,6 @@ export class AgentRunner {
           return;
         }
 
-        const before = reply.split('```tool')[0]?.trim();
-        if (before) this.#events.delta({ sessionId: session.id, text: before + '\n' });
         messages.push({ role: 'assistant', content: reply });
 
         const toolCallId = randomUUID();
@@ -146,19 +158,47 @@ export class AgentRunner {
     }
   }
 
-  async #complete(adapter: ProviderAdapter, model: string, messages: ChatMessage[], reasoning: AgentStartParams['reasoning'], session: Session): Promise<string> {
+  async #complete(adapter: ProviderAdapter, model: string, messages: ChatMessage[], reasoning: AgentStartParams['reasoning'], session: Session): Promise<{ text: string; emitted: string }> {
     const controller = new AbortController();
     if (session.cancelled) controller.abort(new Error('cancelled'));
     const handle = await adapter.stream({ model, messages, signal: controller.signal, reasoning });
+    const fence = '```tool';
     let text = '';
+    let emitted = 0;
+
+    const emitSafe = (final: boolean) => {
+      const lower = text.toLowerCase();
+      const fenceIdx = lower.indexOf(fence);
+      if (fenceIdx !== -1) {
+        if (fenceIdx > emitted) {
+          this.#events.delta({ sessionId: session.id, text: text.slice(emitted, fenceIdx) });
+          emitted = fenceIdx;
+        }
+        return;
+      }
+      let hold = 0;
+      if (!final) {
+        const maxHold = Math.min(text.length, fence.length - 1);
+        for (let k = maxHold; k > 0; k--) {
+          if (fence.startsWith(lower.slice(text.length - k))) { hold = k; break; }
+        }
+      }
+      const upto = text.length - hold;
+      if (upto > emitted) {
+        this.#events.delta({ sessionId: session.id, text: text.slice(emitted, upto) });
+        emitted = upto;
+      }
+    };
+
     for await (const delta of handle.text) {
       if (session.cancelled) { controller.abort(); break; }
       text += delta;
-      if (!text.includes('```tool')) this.#events.delta({ sessionId: session.id, text: delta });
+      emitSafe(false);
     }
+    emitSafe(true);
     try { await handle.result(); } catch {}
     try { await handle.close(); } catch {}
-    return text;
+    return { text, emitted: text.slice(0, emitted) };
   }
 
   #waitForTool(session: Session, toolCallId: string): Promise<{ approved: boolean; result?: unknown; error?: string }> {
@@ -175,31 +215,223 @@ export class AgentRunner {
   }
 
   #systemPrompt(projectPath: string, mode: string): string {
-    return `You are Meldova Build agent. Project root: ${projectPath}. Mode: ${mode}.
+    return `You are Meldova, a local coding agent working in a real project.
+Project root: ${projectPath}
+Mode: ${mode}
 
-To use a tool, reply with EXACTLY one tool block:
+Use tools only when the user's request requires inspecting, changing, running, or verifying files/commands in the project. For greetings, general chat, or questions that do not need project access, reply normally (no tool block).
+
+When project work is requested:
+- Inspect before making claims or edits.
+- Use relative paths from the project root.
+- Never claim changes without a tool result.
+
+To use a tool, reply with EXACTLY one tool block and nothing after it:
 \`\`\`tool
 {"name":"TOOL_NAME","args":{...}}
 \`\`\`
 
-Tools: read_file {"path":"."} | list_dir {"path":"."} | search {"query":"text","maxResults":50} | edit_file {"path":"file","oldString":"...","newString":"...","replaceAll":false} | write_file {"path":"file","content":"..."} | run_command {"command":"...","timeoutMs":120000,"background":false} | fetch_url {"url":"https://..."}
+Tools: list_dir {"path":"."} | read_file {"path":"relative/file.ext"} | search {"query":"text","maxResults":50} | edit_file {"path":"file","oldString":"...","newString":"...","replaceAll":false} | write_file {"path":"file","content":"..."} | run_command {"command":"...","timeoutMs":120000,"background":false} | fetch_url {"url":"https://..."}
 
-Rules: Use tools to inspect/edit the real project. Inspect before answering. Use relative paths. Never claim changes without tool result. After tool result continue until done. When done reply normally (no tool block). On Windows use PowerShell-compatible commands.`;
+Tool notes: use list_dir for directories (including "." / project root). read_file is for files only.
+
+After a tool result, continue until the task is complete. When done, reply normally (no tool block). On Windows use PowerShell-compatible commands.`;
   }
 }
 
-function parseToolCall(text: string): { name: string; args: Record<string, unknown> } | null {
-  const m = text.match(/```tool\s*([\s\S]*?)```/i);
-  const body = m?.[1];
-  if (!body) return null;
-  try {
-    const obj = JSON.parse(body.trim());
-    if (obj && typeof obj.name === 'string' && obj.args && typeof obj.args === 'object') return { name: obj.name, args: obj.args as Record<string, unknown> };
-  } catch {}
+function extractFirstJsonObject(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escape) { escape = false; continue; }
+      if (ch === '\\') { escape = true; continue; }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') depth++;
+    if (ch === '}') {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
   return null;
 }
 
+function parseToolCall(text: string): { name: string; args: Record<string, unknown> } | null {
+  const candidates: string[] = [];
+
+  // Preferred: fenced tool/json blocks.
+  const fenceRe = /```(?:tool|json)?\s*([\s\S]*?)```/gi;
+  let m: RegExpExecArray | null;
+  while ((m = fenceRe.exec(text)) !== null) {
+    if (m[1]) candidates.push(m[1].trim());
+  }
+
+  // Fallback: first balanced JSON object that looks like a tool call.
+  if (candidates.length === 0) {
+    const nameIdx = text.search(/\{\s*"name"\s*:\s*"[^"]+"/);
+    if (nameIdx !== -1) {
+      const obj = extractFirstJsonObject(text.slice(nameIdx));
+      if (obj) candidates.push(obj.trim());
+    }
+  }
+
+  for (const body of candidates) {
+    const parsed = looseJsonParse(body);
+    const normalized = normalizeToolCall(parsed);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+function looseJsonParse(body: string): any | null {
+  const attempts: string[] = [body];
+
+  const noTrailingCommas = (s: string) => s.replace(/,(\s*[}\]])/g, '$1');
+  // Escape backslashes that are not valid JSON escapes. Also treat \t/\n/\r/\f/\b
+  // as literal backslashes when they look like Windows path segments (e.g. \test, \new).
+  const fixBackslashes = (s: string) =>
+    s.replace(/\\(?!["\\/]|u[0-9a-fA-F]{4})/g, (m, offset, str) => {
+      const next = str[offset + 1] || '';
+      if (/[bfnrt]/.test(next)) {
+        const prev = str[offset - 1] || '';
+        // After a drive letter/path colon or path-like char, prefer literal backslash.
+        if (prev === ':' || prev === '"' || prev === "'" || /[A-Za-z0-9_\- )]/.test(prev)) {
+          return '\\\\';
+        }
+        return m; // keep as JSON escape
+      }
+      return '\\\\';
+    });
+
+  const variants = [body];
+  const fixed = fixBackslashes(body);
+  if (fixed !== body) variants.push(fixed);
+  // Aggressive: double every backslash that isn't already an escaped quote/slash/backslash or unicode escape.
+  const aggressive = body.replace(/\\(?!(\\|"|\/|u[0-9a-fA-F]{4}))/g, '\\\\');
+  if (aggressive !== body && aggressive !== fixed) variants.push(aggressive);
+
+  for (const v of variants) {
+    attempts.push(v);
+    const nt = noTrailingCommas(v);
+    if (nt !== v) attempts.push(nt);
+  }
+
+  for (const attempt of attempts) {
+    try { return JSON.parse(attempt); } catch {}
+  }
+
+  // Last resort: salvage by extracting name and common arg fields from malformed JSON.
+  return salvageToolJson(body);
+}
+
+function salvageToolJson(body: string): any | null {
+  const name = body.match(/"name"\s*:\s*"([^"]+)"/)?.[1];
+  if (!name) return null;
+
+  const extractString = (key: string): string | undefined => {
+    const re = new RegExp('"' + key + '"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"');
+    const m = body.match(re);
+    let raw = m?.[1];
+    if (raw === undefined) {
+      // tolerate missing closing quote (malformed JSON)
+      const re2 = new RegExp('"' + key + '"\\s*:\\s*"([\\s\\S]*?)(?:"\\s*,\\s*"|"$|$)');
+      raw = body.match(re2)?.[1];
+      if (raw === undefined) return undefined;
+    }
+    // strip leaked trailing JSON structure
+    raw = raw.replace(/"\s*[}\]]+\s*$/, '').replace(/[}\]]+\s*$/, '').replace(/\\"$/, '"').replace(/\\+$/, '');
+    const parseRaw = (s: string): string | undefined => {
+      try { return JSON.parse('"' + s + '"'); } catch {}
+      const fixed = s.replace(/\\(?!["\\/]|u[0-9a-fA-F]{4})/g, (mm, offset, str) => {
+        const next = str[offset + 1] || '';
+        if (/[bfnrt]/.test(next)) {
+          const prev = str[offset - 1] || '';
+          if (prev === ':' || prev === '"' || prev === "'" || /[A-Za-z0-9_\- )]/.test(prev)) return '\\\\';
+          return mm;
+        }
+        return '\\\\';
+      });
+      try { return JSON.parse('"' + fixed + '"'); } catch {}
+      const aggressive = s.replace(/\\(?!(\\|"|\/|u[0-9a-fA-F]{4}))/g, '\\\\');
+      try { return JSON.parse('"' + aggressive + '"'); } catch {}
+      return undefined;
+    };
+    const parsed = parseRaw(raw);
+    if (parsed !== undefined) return parsed;
+    // last resort manual unescape
+    return raw
+      .replace(/\\n/g, '\n')
+      .replace(/\\r/g, '\r')
+      .replace(/\\t/g, '\t')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  };
+
+  const extractBool = (key: string): boolean | undefined => {
+    const m = body.match(new RegExp('"' + key + '"\\s*:\\s*(true|false)'));
+    return m ? m[1] === 'true' : undefined;
+  };
+  const extractNumber = (key: string): number | undefined => {
+    const m = body.match(new RegExp('"' + key + '"\\s*:\\s*(\\d+)'));
+    return m ? Number(m[1]) : undefined;
+  };
+
+  const args: Record<string, unknown> = {};
+  for (const k of ['command', 'path', 'query', 'url', 'content', 'oldString', 'newString']) {
+    const v = extractString(k);
+    if (v !== undefined) args[k] = v;
+  }
+  for (const k of ['replaceAll', 'background']) {
+    const v = extractBool(k);
+    if (v !== undefined) args[k] = v;
+  }
+  for (const k of ['maxResults', 'timeoutMs']) {
+    const v = extractNumber(k);
+    if (v !== undefined) args[k] = v;
+  }
+
+  if (Object.keys(args).length === 0) {
+    // Try to parse args object block if present.
+    const argsBlock = body.match(/"args"\s*:\s*(\{[\s\S]*\})\s*}?\s*$/);
+    if (argsBlock?.[1]) {
+      const parsed = (() => { try { return JSON.parse(argsBlock[1]); } catch { return null; } })();
+      if (parsed && typeof parsed === 'object') return { name, args: parsed };
+    }
+    return null;
+  }
+  return { name, args };
+}
+
+function normalizeToolCall(obj: any): { name: string; args: Record<string, unknown> } | null {
+  if (!obj || typeof obj !== 'object') return null;
+
+  // Unwrap common envelopes.
+  const envelope = obj.tool_call ?? obj.toolCall ?? obj.function_call ?? obj.functionCall ?? obj;
+  const name = envelope?.name ?? envelope?.tool ?? envelope?.tool_name ?? envelope?.toolName;
+  if (typeof name !== 'string' || !name.trim()) return null;
+
+  let args = envelope?.args ?? envelope?.arguments ?? envelope?.parameters ?? envelope?.input ?? envelope?.params;
+  if (typeof args === 'string') {
+    const parsed = looseJsonParse(args);
+    args = parsed && typeof parsed === 'object' ? parsed : null;
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    // Some models put args at top level.
+    const { name: _n, tool: _t, tool_name: _tn, toolName: _tN, args: _a, arguments: _ar, parameters: _p, input: _i, params: _pm, type: _ty, id: _id, ...rest } = envelope as any;
+    args = Object.keys(rest).length > 0 ? rest : {};
+  }
+  return { name: name.trim(), args: args as Record<string, unknown> };
+}
+
 function needsApproval(name: string, mode: string): boolean {
+  if (mode === 'full-access') return false;
   if (mode === 'plan') return true;
   if (name === 'read_file' || name === 'list_dir' || name === 'search' || name === 'fetch_url') return false;
   if (mode === 'auto-edit' && (name === 'write_file' || name === 'edit_file')) return false;

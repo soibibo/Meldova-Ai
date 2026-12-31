@@ -345,7 +345,7 @@ export default function Providers() {
                         <span className="badge badge-danger">disabled</span>
                       )}
                     </span>
-                    <span className="truncate text-[11px]" style={{ color: 'var(--text-faint)' }}>
+                    <span className="truncate text-[12px]" style={{ color: 'var(--text-faint)' }}>
                       {KIND_LABEL[provider.kind]}
                       {provider.baseUrl ? ` · ${provider.baseUrl}` : ''}
                       {provider.defaultModel ? ` · ${provider.defaultModel}` : ''}
@@ -353,7 +353,7 @@ export default function Providers() {
                   </div>
 
                   <span
-                    className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                    className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px]"
                     style={{
                       color: provider.hasKey ? 'var(--ok)' : 'var(--text-faint)',
                       background: provider.hasKey ? 'var(--ok-soft)' : 'transparent',
@@ -375,7 +375,7 @@ export default function Providers() {
                       type="button"
                       disabled={busy}
                       onClick={() => void clearKey(provider)}
-                      className="btn btn-ghost h-7 px-2 text-[11.5px]"
+                      className="btn btn-ghost h-7 px-2 text-[12.5px]"
                     >
                       Forget key
                     </button>
@@ -388,7 +388,7 @@ export default function Providers() {
                       setTestConnection(null);
                       setDraft(isEditing ? null : draftFrom(provider));
                     }}
-                    className="btn h-7 px-2.5 text-[11.5px]"
+                    className="btn h-7 px-2.5 text-[12.5px]"
                   >
                     {isEditing ? 'Close' : 'Edit'}
                   </button>
@@ -396,7 +396,7 @@ export default function Providers() {
                     type="button"
                     disabled={busy}
                     onClick={() => void remove(provider)}
-                    className="btn btn-ghost btn-danger h-7 px-2 text-[11.5px]"
+                    className="btn btn-ghost btn-danger h-7 px-2 text-[12.5px]"
                     title={provider.builtin ? 'Disable this preset' : 'Delete this provider'}
                   >
                     {provider.builtin ? 'Disable' : 'Delete'}
@@ -426,7 +426,7 @@ export default function Providers() {
         <button
           type="button"
           onClick={() => setShowDisabled((v) => !v)}
-          className="w-fit text-[11.5px] underline decoration-dotted"
+          className="w-fit text-[12.5px] underline decoration-dotted"
           style={{ color: 'var(--text-faint)' }}
         >
           {showDisabled ? 'Hide' : 'Show'} {disabledCount} disabled
@@ -476,7 +476,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
       aria-label={isNew ? 'New provider' : `Edit ${draft.label}`}
     >
       {isNew && onPreset && (
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>Start from a preset</span>
           <select
             defaultValue=""
@@ -496,7 +496,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
       )}
 
       <div className="grid grid-cols-2 gap-3">
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>Name</span>
           <input
             value={draft.label}
@@ -507,7 +507,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>API kind</span>
           <select
             value={draft.kind}
@@ -522,7 +522,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           </select>
         </label>
 
-        <label className="col-span-2 flex flex-col gap-1 text-[11px]">
+        <label className="col-span-2 flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>
             Base URL{draft.kind === 'openai-compatible' ? ' (required)' : ' (optional)'}
           </span>
@@ -535,7 +535,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>Default model (optional)</span>
           <input
             value={draft.defaultModel ?? ''}
@@ -546,7 +546,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>Vision</span>
           <select
             value={draft.vision?.toString() ?? 'true'}
@@ -558,7 +558,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>Tools</span>
           <select
             value={draft.tools?.toString() ?? 'false'}
@@ -570,7 +570,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-[11px]">
+        <label className="flex flex-col gap-1 text-[12px]">
           <span style={labelStyle}>{draft.mode === 'edit' ? 'New key (blank keeps current)' : 'API key'}</span>
           <input
             type="password"
@@ -584,14 +584,14 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
         </label>
       </div>
 
-      <p className="m-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>
+      <p className="m-0 text-[12px]" style={{ color: 'var(--text-faint)' }}>
         {KIND_NOTE[draft.kind]} · saved as <code className="font-mono">{previewId}</code>
       </p>
 
       {insecure && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border p-2 text-[11.5px]"
+          className="flex items-start gap-2 rounded-md border p-2 text-[12.5px]"
           style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }}
         >
           <AlertIcon size={13} />
@@ -601,7 +601,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
       )}
 
       {draft.builtin && (
-        <label className="flex items-center gap-2 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+        <label className="flex items-center gap-2 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
           <input
             type="checkbox"
             checked={draft.enabled}
@@ -639,7 +639,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
       {testConnection?.message && (
         <p
           role="status"
-          className="m-0 rounded-[8px] px-2.5 py-2 text-[11.5px]"
+          className="m-0 rounded-[8px] px-2.5 py-2 text-[12.5px]"
           style={{
             background: testConnection.status === 'error' ? 'var(--danger-soft)' : 'var(--ok-soft)',
             color: testConnection.status === 'error' ? 'var(--danger)' : 'var(--ok)',

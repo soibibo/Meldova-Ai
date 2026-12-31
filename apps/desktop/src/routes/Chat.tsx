@@ -13,7 +13,7 @@ import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/
 import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
 import { chatReducer, emptyChat } from '../app/chatState';
 import { cn } from '../lib/cn';
-import { AlertIcon, CloseIcon, PlusIcon, RestartIcon, SendIcon } from '../components/icons';
+import { AlertIcon, CloseIcon, PlusIcon, SendIcon } from '../components/icons';
 import { MarkdownView } from '../components/Markdown';
 
 type SendState = { kind: 'idle' } | { kind: 'sending' } | { kind: 'streaming'; streamId: string };
@@ -60,6 +60,47 @@ function readModelForProvider(provider: string): string {
   return readModelMap()[provider] ?? '';
 }
 
+
+function formatToolResult(name: string, args: any, result: any): string {
+  if (!result) return String(name);
+  if (result.error) return String(result.error);
+  if (name === 'run_command') {
+    const cmd = String(args?.command || '');
+    const out = String(result.stdout || result.stderr || '').trim();
+    const first = out.split(/\r?\n/).find((l: string) => l.trim()) || '';
+    const code = typeof result.exitCode === 'number' ? ` (exit ${result.exitCode})` : '';
+    return (cmd ? cmd : 'command') + code + (first ? `\n${first.slice(0, 180)}` : '');
+  }
+  if (name === 'write_file') {
+    const bytes = typeof result.bytes === 'number' ? ` (${result.bytes} bytes)` : '';
+    return `Wrote ${String(args?.path || result.path || 'file')}${bytes}`;
+  }
+  if (name === 'edit_file') {
+    const reps = typeof result.replacements === 'number' ? ` (${result.replacements} change${result.replacements === 1 ? '' : 's'})` : '';
+    return `Edited ${String(args?.path || result.path || 'file')}${reps}`;
+  }
+  if (name === 'read_file') {
+    if (Array.isArray(result.entries)) {
+      const pth = String(args?.path || result.path || '.');
+      return `Listed ${pth} (${result.entries.length} items)${result.notice ? ' - auto-corrected from read_file' : ''}`;
+    }
+    const pth = String(args?.path || result.path || 'file');
+    const bytes = typeof result.bytes === 'number' ? ` (${result.bytes} bytes)` : '';
+    return `Read ${pth}${bytes}`;
+  }
+  if (name === 'list_dir') {
+    const p = String(args?.path || '.');
+    const n = Array.isArray(result.entries) ? result.entries.length : null;
+    return `Listed ${p}${n !== null ? ` (${n} items)` : ''}`;
+  }
+  if (name === 'search') {
+    const q = String(args?.query || '');
+    const n = Array.isArray(result.results) ? result.results.length : Array.isArray(result.matches) ? result.matches.length : (typeof result.count === 'number' ? result.count : null);
+    return `Search "${q}"${n !== null ? ` (${n} match${n===1?'':'es'})` : ''}`;
+  }
+  return String(result?.message || name);
+}
+
 export default function Chat() {
   const [state, dispatch] = useReducer(chatReducer, emptyChat);
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
@@ -74,7 +115,6 @@ export default function Chat() {
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<{id:string; name:string; dataUrl:string; type:string}[]>([]);
   const [mentionOpen, setMentionOpen] = useState(false);
-  const [mentionQuery, setMentionQuery] = useState('');
   const [mentionItems, setMentionItems] = useState<string[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const attachRef = useRef<HTMLInputElement>(null);
@@ -89,6 +129,9 @@ export default function Chat() {
   });
   const [chatMode, setChatMode] = useState<'chat' | 'build' | 'plan'>(() => {
     try { const v = localStorage.getItem('meldova.chat.mode'); return (v === 'build' || v === 'plan' || v === 'chat') ? v : 'chat'; } catch { return 'chat'; }
+  });
+  const [accessMode, setAccessMode] = useState<'accept-edits' | 'full-access'>(() => {
+    try { const v = localStorage.getItem('meldova.chat.accessMode'); return v === 'full-access' ? 'full-access' : 'accept-edits'; } catch { return 'accept-edits'; }
   });
   const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
   const [pendingTool, setPendingTool] = useState<any | null>(null);
@@ -153,6 +196,9 @@ export default function Chat() {
   const [activeProjectName, setActiveProjectName] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<string | null>(null);
+  const activeProjectPathRef = useRef('');
+  useEffect(() => { activeProjectPathRef.current = activeProjectPath; }, [activeProjectPath]);
+  const pendingToolRunRef = useRef<((approved: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
     refreshProjects();
@@ -170,6 +216,9 @@ export default function Chat() {
   useEffect(() => {
     try { localStorage.setItem('meldova.chat.mode', chatMode); } catch { /* ignore */ }
   }, [chatMode]);
+  useEffect(() => {
+    try { localStorage.setItem('meldova.chat.accessMode', accessMode); } catch { /* ignore */ }
+  }, [accessMode]);
 
   const streaming = send.kind === 'streaming';
 
@@ -223,14 +272,70 @@ export default function Chat() {
       } else if (event.type === 'status') {
         setAgentStatus(event.message || event.state || '');
       } else if (event.type === 'tool_request') {
-        setPendingTool({
+        const req = {
           sessionId: event.sessionId,
           toolCallId: event.toolCallId,
           name: event.name,
           args: event.args || {},
           summary: event.summary || event.name,
           requiresApproval: !!event.requiresApproval,
+        };
+        dispatch({
+          type: 'activity-add',
+          streamId: req.sessionId,
+          activity: {
+            id: req.toolCallId,
+            kind: 'tool',
+            name: req.name,
+            label: req.summary,
+            detail: req.name === 'run_command' ? String((req.args as any)?.command || '') : (req.name === 'write_file' || req.name === 'edit_file' || req.name === 'read_file' || req.name === 'list_dir') ? String((req.args as any)?.path || '') : req.name === 'search' ? String((req.args as any)?.query || '') : undefined,
+            status: req.requiresApproval ? 'running' : 'running',
+            startedAt: Date.now(),
+            meta: { args: req.args },
+          },
         });
+        const runTool = async (approved: boolean) => {
+          if (!approved) {
+            dispatch({ type: 'activity-update', streamId: req.sessionId, id: req.toolCallId, patch: { status: 'error', detail: (req.summary || req.name) + ' (denied)', endedAt: Date.now() } });
+            await agentToolResult({ sessionId: req.sessionId, toolCallId: req.toolCallId, approved: false, error: 'User denied' }).catch(() => {});
+            return;
+          }
+          try {
+            const a = (req.args || {}) as any;
+            let result: any = null;
+            if (req.name === 'run_command') result = await workspaceRunCommand(activeProjectPathRef.current, String(a.command || ''), Number(a.timeoutMs || 120000), Boolean(a.background));
+            else if (req.name === 'write_file') result = await workspaceWriteFile({ projectPath: activeProjectPathRef.current, path: String(a.path || ''), content: String(a.content ?? '') });
+            else if (req.name === 'edit_file') result = await workspaceEditFile({ projectPath: activeProjectPathRef.current, path: String(a.path || ''), oldString: String(a.oldString ?? ''), newString: String(a.newString ?? ''), replaceAll: Boolean(a.replaceAll) });
+            else if (req.name === 'read_file') {
+              try {
+                result = await workspaceReadFile(activeProjectPathRef.current, String(a.path || '.'));
+              } catch (readErr: any) {
+                const msg = String(readErr?.message || readErr || '');
+                if (msg.toLowerCase().includes('is a directory')) {
+                  const listed = await workspaceListDir(activeProjectPathRef.current, String(a.path || '.'));
+                  result = { ...listed, notice: 'read_file was requested on a directory; returned list_dir result instead.' };
+                } else {
+                  throw readErr;
+                }
+              }
+            }
+            else if (req.name === 'list_dir') result = await workspaceListDir(activeProjectPathRef.current, String(a.path || '.'));
+            else if (req.name === 'search') result = await workspaceSearch(activeProjectPathRef.current, String(a.query || ''), Number(a.maxResults || 100));
+            else result = { ok: false, error: `Unknown tool: ${req.name}` };
+            const detail = formatToolResult(req.name, a, result);
+            dispatch({ type: 'activity-update', streamId: req.sessionId, id: req.toolCallId, patch: { status: 'done', detail, endedAt: Date.now(), meta: { args: req.args, result } } });
+            await agentToolResult({ sessionId: req.sessionId, toolCallId: req.toolCallId, approved: true, result });
+          } catch (e: any) {
+            dispatch({ type: 'activity-update', streamId: req.sessionId, id: req.toolCallId, patch: { status: 'error', detail: e?.message || String(e), endedAt: Date.now() } });
+            await agentToolResult({ sessionId: req.sessionId, toolCallId: req.toolCallId, approved: true, error: e?.message || String(e) }).catch(() => {});
+          }
+        };
+        if (!req.requiresApproval) {
+          void runTool(true);
+        } else {
+          pendingToolRunRef.current = runTool;
+          setPendingTool(req);
+        }
       } else if (event.type === 'tool_done') {
         setAgentStatus('');
       } else if (event.type === 'finish') {
@@ -238,7 +343,7 @@ export default function Chat() {
         if (event.conversationId) setConversationId((prev) => prev || event.conversationId);
         streamRef.current = null;
         setAgentSessionId(null);
-        setPendingTool(null);
+        setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
         setSend({ kind: 'idle' });
         void refreshConversations();
@@ -246,7 +351,7 @@ export default function Chat() {
         dispatch({ type: 'error', streamId: event.sessionId, code: event.code, message: event.message, retryAfterMs: null });
         streamRef.current = null;
         setAgentSessionId(null);
-        setPendingTool(null);
+        setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
         setSend({ kind: 'idle' });
       }
@@ -332,7 +437,7 @@ export default function Chat() {
       setError(null);
       setSend({ kind: 'idle' });
       setAgentSessionId(null);
-      setPendingTool(null);
+      setPendingTool(null); pendingToolRunRef.current = null;
       setAgentStatus('');
       streamRef.current = null;
       dispatch({
@@ -397,7 +502,8 @@ export default function Chat() {
         try {
           if (!activeProjectPath) throw new Error('Select a project in Chat first (use + to add a folder).');
           setAgentSessionId('pending');
-          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning, projectPath: activeProjectPath, prompt: trimmed, mode: chatMode === 'plan' ? 'plan' : 'auto-edit' });
+          const agentMode = chatMode === 'plan' ? 'plan' : (accessMode === 'full-access' ? 'full-access' : 'auto-edit');
+          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning, projectPath: activeProjectPath, prompt: trimmed, mode: agentMode });
           setAgentSessionId(r.sessionId);
           streamRef.current = r.sessionId;
           dispatch({ type: 'bind', streamId: r.sessionId });
@@ -483,8 +589,8 @@ export default function Chat() {
     setDraft(value);
     const before = value.slice(0, cursor);
     const m = before.match(/(?:^|\s)@([^\s@]*)$/);
-    if (m) { setMentionOpen(true); setMentionQuery(m[1] || ''); void refreshMention(m[1] || ''); }
-    else { setMentionOpen(false); setMentionQuery(''); }
+    if (m) { setMentionOpen(true); void refreshMention(m[1] || ''); }
+    else { setMentionOpen(false); }
   }, [refreshMention]);
 
   const insertMention = useCallback((path: string) => {
@@ -540,7 +646,7 @@ export default function Chat() {
     // stale UI guard
     setSend({ kind: 'idle' });
     setAgentStatus('');
-    setPendingTool(null);
+    setPendingTool(null); pendingToolRunRef.current = null;
   };
 
   const retry = () => {
@@ -737,25 +843,25 @@ export default function Chat() {
 
         <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6" role="log" aria-live="polite">
           {state.messages.length === 0 ? (
-            <div className="mx-auto flex h-full max-w-[680px] flex-col items-center justify-center py-10 text-center fade-rise">
+            <div className="mx-auto flex h-full max-w-[720px] flex-col items-center justify-center py-10 text-center fade-rise">
               <div
-                className="mb-5 flex h-12 w-12 items-center justify-center rounded-[14px]"
+                className="mb-5 flex h-12 w-12 items-center justify-center rounded-[14px] border"
                 style={{
-                  background: 'var(--accent-soft)',
-                  color: 'var(--accent)',
-                  border: '1px solid color-mix(in srgb, var(--accent) 14%, transparent)',
+                  background: 'var(--bg-panel)',
+                  color: 'var(--text-muted)',
+                  borderColor: 'var(--border)',
                 }}
               >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M12 3v4M12 17v4M4.2 7.2l2.8 1.6M17 14.8l2.8 1.6M3 12h4M17 12h4M4.2 16.8 7 15.2M17 9.2l2.8-1.6" />
                   <circle cx="12" cy="12" r="3" />
                 </svg>
               </div>
-              <h2 className="m-0 text-[30px] font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
-                What can I help with?
+              <h2 className="m-0 text-[28px] font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
+                What do you want to do?
               </h2>
-              <p className="mb-0 mt-3 max-w-[46ch] text-[14px] leading-relaxed font-medium" style={{ color: 'var(--text-muted)' }}>
-                Pick a project, choose a model, and start a conversation. Messages stay on this machine.
+              <p className="mb-0 mt-3 max-w-[48ch] text-[14px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                Pick a project, choose a model, and start. Build and Plan can read and edit your local project.
               </p>
               <div className="mt-8 flex flex-wrap justify-center gap-2">
                 {SUGGESTIONS.map((suggestion) => (
@@ -763,8 +869,8 @@ export default function Chat() {
                     key={suggestion}
                     type="button"
                     onClick={() => setDraft(suggestion)}
-                    className="rounded-full border px-3.5 py-2 text-[13px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
-                    style={{ borderColor: 'var(--border)', background: 'transparent', color: 'var(--text-muted)' }}
+                    className="rounded-[10px] border px-3 py-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
                   >
                     {suggestion}
                   </button>
@@ -772,54 +878,189 @@ export default function Chat() {
               </div>
             </div>
           ) : (
-            <div className="mx-auto flex max-w-[820px] flex-col gap-6">
-              {state.messages.map((message) => {
+            <div className="mx-auto flex max-w-[860px] flex-col">
+              {state.messages.map((message, index) => {
                 const isUser = message.role === 'user';
+                const prev = state.messages[index - 1];
+                const showTurnGap = index > 0 && !(prev?.role === 'user' && !isUser);
                 return (
                   <article
                     key={message.id}
-                    className={cn('flex flex-col fade-rise', isUser ? 'items-end' : 'items-start')}
+                    className={cn('fade-rise', showTurnGap ? 'mt-6' : 'mt-0')}
                   >
                     {isUser ? (
-                      <div
-                        className="max-w-[min(85%,720px)] rounded-[20px] px-4 py-2.5 text-[14px] leading-relaxed selectable whitespace-pre-wrap font-medium"
-                        style={{
-                          background: 'var(--bg-hover)',
-                          color: 'var(--text)',
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        {message.attachments && message.attachments.length > 0 && (
-                          <div className="mb-2 flex flex-wrap gap-2">
-                            {message.attachments.map((a, idx) => (
-                              <a key={idx} href={a.dataUrl} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border)' }} title={a.name}>
-                                <img src={a.dataUrl} alt={a.name} className="max-h-48 max-w-[260px] object-contain" style={{ display: 'block' }} />
-                              </a>
-                            ))}
-                          </div>
-                        )}
-                        {message.content}
+                      <div className="w-full min-w-0">
+                        <div className="mb-2 flex items-center gap-2">
+                          <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>You</span>
+                        </div>
+                        <div
+                          className="w-full rounded-[14px] border px-4 py-3 text-[14px] leading-relaxed selectable whitespace-pre-wrap"
+                          style={{
+                            background: 'color-mix(in srgb, var(--bg-panel) 82%, var(--bg-elevated))',
+                            color: 'var(--text)',
+                            borderColor: 'var(--border)',
+                          }}
+                        >
+                          {message.attachments && message.attachments.length > 0 && (
+                            <div className="mb-3 flex flex-wrap gap-2">
+                              {message.attachments.map((a, idx) => (
+                                <a key={idx} href={a.dataUrl} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border)' }} title={a.name}>
+                                  <img src={a.dataUrl} alt={a.name} className="max-h-48 max-w-[260px] object-contain" style={{ display: 'block' }} />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          {message.content}
+                        </div>
                       </div>
                     ) : (
-                      <div className="w-full min-w-0 px-1 text-[14px] leading-relaxed" style={{ color: 'var(--text)' }}>
-                        {message.content ? (
-                          <MarkdownView text={message.content} />
-                        ) : (
-                          message.streaming ? <span style={{ color: 'var(--text-faint)' }}>Thinking...</span> : null
+                      <div className="w-full min-w-0 pt-1">
+                        <div className="mb-2 flex items-center gap-2">
+                          <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>Meldova</span>
+                          {message.streaming && <span className="text-[11px]" style={{ color: 'var(--text-faint)' }}>working</span>}
+                        </div>
+
+                        {message.activities && message.activities.length > 0 && (
+                          <div className="mb-4 flex flex-col">
+                            {message.activities.map((a) => {
+                              const err = a.status === 'error';
+                              const running = a.status === 'running';
+                              const secs = a.endedAt ? Math.max(0, Math.round((a.endedAt - a.startedAt) / 1000)) : null;
+                              const isCmd = a.name === 'run_command';
+                              const result = (a.meta?.result || {}) as any;
+                              const args = (a.meta?.args || {}) as any;
+                              const added = typeof result?.added === 'number' ? result.added : null;
+                              const removed = typeof result?.removed === 'number' ? result.removed : null;
+                              const filePath = String(args?.path || result?.path || '');
+                              const fileName = filePath ? (filePath.replace(/\\/g,'/').split('/').filter(Boolean).pop() || filePath) : '';
+                              const commandLine = isCmd ? String(args?.command || a.label || '') : '';
+                              const detailLine = a.detail && a.detail !== a.label ? a.detail : '';
+                              const outputLine = isCmd ? String(result?.stdout || result?.stderr || detailLine.split('\n').slice(1).join('\n') || '').trim() : detailLine;
+                              const verb = a.name === 'write_file' ? 'Write'
+                                : a.name === 'edit_file' ? 'Edit'
+                                : a.name === 'read_file' ? (Array.isArray(result?.entries) ? 'List' : 'Read')
+                                : a.name === 'list_dir' ? 'List'
+                                : a.name === 'search' ? 'Search'
+                                : isCmd ? 'Shell'
+                                : (a.name || 'Tool');
+                              const primary = isCmd ? commandLine : (fileName || String(args?.query || a.label || ''));
+                              const hasDetails = Boolean(commandLine || outputLine || (result && Object.keys(result).length > 0 && !running));
+
+                              return (
+                                <details key={a.id} className="group">
+                                  <summary
+                                    className="flex cursor-pointer list-none items-center gap-2 rounded-[6px] px-1 py-1.5 text-[13px] [&::-webkit-details-marker]:hidden"
+                                    style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}
+                                  >
+                                    <span className="flex w-4 shrink-0 items-center justify-center" style={{ color: err ? 'var(--danger)' : running ? 'var(--accent)' : 'var(--text-faint)' }}>
+                                      {running ? (
+                                        <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                                      ) : isCmd ? (
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+                                      ) : (
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+                                      )}
+                                    </span>
+                                    <span className="shrink-0 font-medium" style={{ color: err ? 'var(--danger)' : 'var(--text)' }}>{verb}</span>
+                                    <span className="shrink-0" style={{ color: 'var(--text-faint)' }}>·</span>
+                                    <span className="min-w-0 truncate font-mono text-[12px]" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }} title={isCmd ? commandLine : filePath || primary}>
+                                      {primary}
+                                    </span>
+                                    <span className="ml-auto flex shrink-0 items-center gap-2 pl-3 font-mono text-[11px] tabular-nums">
+                                      {added !== null && <span style={{ color: '#4fbf7a' }}>+{added}</span>}
+                                      {removed !== null && <span style={{ color: err ? 'var(--danger)' : '#d46a6a' }}>-{removed}</span>}
+                                      {isCmd && typeof result?.exitCode === 'number' && result.exitCode !== 0 && <span style={{ color: 'var(--danger)' }}>exit {result.exitCode}</span>}
+                                      {running && <span style={{ color: 'var(--text-faint)' }}>running</span>}
+                                      {!running && secs !== null && secs > 0 && added === null && removed === null && <span style={{ color: 'var(--text-faint)' }}>{secs}s</span>}
+                                      <svg className="shrink-0 transition-transform group-open:rotate-90" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" style={{ color: 'var(--text-faint)' }}><path d="m9 18 6-6-6-6"/></svg>
+                                    </span>
+                                  </summary>
+                                  {hasDetails && (
+                                    <div className="pb-2 pl-6 pr-1">
+                                      <div className="rounded-[8px] border px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-input) 90%, black)', color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
+                                        {isCmd ? (
+                                          <>
+                                            {commandLine && <div><span style={{ color: 'var(--ok)' }}>$ </span><span style={{ color: 'var(--text)' }}>{commandLine}</span></div>}
+                                            {outputLine ? <div className={commandLine ? 'mt-1.5' : ''}>{outputLine}</div> : (!running && <div style={{ color: 'var(--text-faint)' }}>{result?.exitCode === 0 ? '(no output)' : '(completed)'}</div>)}
+                                          </>
+                                        ) : a.name === 'write_file' ? (
+                                          <>
+                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
+                                            {typeof args?.content === 'string' && args.content.length > 0 ? (
+                                              <pre className="mt-1.5 max-h-[320px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: 'var(--text)' }}>
+                                                {args.content.length > 12000 ? args.content.slice(0, 12000) + '\n… (truncated)' : args.content}
+                                              </pre>
+                                            ) : (
+                                              outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>
+                                            )}
+                                          </>
+                                        ) : a.name === 'edit_file' ? (
+                                          <>
+                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
+                                            {typeof args?.oldString === 'string' && args.oldString.length > 0 && (
+                                              <pre className="mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: '#d46a6a' }}>
+                                                {'- ' + (args.oldString.length > 6000 ? args.oldString.slice(0, 6000) + '\n… (truncated)' : args.oldString).split('\n').join('\n- ')}
+                                              </pre>
+                                            )}
+                                            {typeof args?.newString === 'string' && args.newString.length > 0 && (
+                                              <pre className="mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: '#4fbf7a' }}>
+                                                {'+ ' + (args.newString.length > 6000 ? args.newString.slice(0, 6000) + '\n… (truncated)' : args.newString).split('\n').join('\n+ ')}
+                                              </pre>
+                                            )}
+                                            {!args?.oldString && !args?.newString && outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>}
+                                          </>
+                                        ) : a.name === 'read_file' ? (
+                                          <>
+                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
+                                            {typeof result?.content === 'string' && result.content.length > 0 ? (
+                                              <pre className="mt-1.5 max-h-[240px] overflow-auto whitespace-pre-wrap break-words m-0" style={{ color: 'var(--text-muted)' }}>
+                                                {result.content.length > 8000 ? result.content.slice(0, 8000) + '\n… (truncated)' : result.content}
+                                              </pre>
+                                            ) : (
+                                              outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>
+                                            )}
+                                          </>
+                                        ) : (
+                                          <>
+                                            {filePath && <div style={{ color: 'var(--text-faint)' }}>{filePath}</div>}
+                                            {outputLine && <div className={filePath ? 'mt-1.5' : ''}>{outputLine}</div>}
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </details>
+                              );
+                            })}
+                          </div>
                         )}
+
+                        <div className="min-w-0 text-[14px] leading-relaxed" style={{ color: 'var(--text)' }}>
+                          {message.content ? (
+                            <MarkdownView text={message.content} />
+                          ) : (
+                            message.streaming ? (
+                              <div className="flex items-center gap-2 py-1 text-[13px]" style={{ color: 'var(--text-faint)' }}>
+                                <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
+                                <span>{message.activities?.some(a=>a.status==='running') ? 'Working...' : 'Thinking...'}</span>
+                              </div>
+                            ) : null
+                          )}
+                        </div>
+
                         {message.streaming && message.content && (
                           <span
                             aria-hidden="true"
-                            className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-[2px] align-middle"
+                            className="mt-2 inline-block h-3.5 w-1.5 animate-pulse rounded-[2px]"
                             style={{ background: 'var(--accent)' }}
                           />
                         )}
                         {message.cancelled && (
-                          <span className="ml-2 text-[11px]" style={{ color: 'var(--text-faint)' }}>Stopped</span>
+                          <div className="mt-2 text-[11px]" style={{ color: 'var(--text-faint)' }}>Stopped</div>
                         )}
                         {message.error && (
                           <div
-                            className="mt-3 flex items-start gap-2 rounded-[10px] border px-3 py-2 text-[11.5px]"
+                            className="mt-3 flex items-start gap-2 rounded-[10px] border px-3 py-2.5 text-[12px]"
                             style={{ color: 'var(--danger)', borderColor: 'color-mix(in srgb, var(--danger) 22%, transparent)', background: 'var(--danger-soft)' }}
                           >
                             <span className="mt-0.5 shrink-0"><AlertIcon size={12} /></span>
@@ -838,13 +1079,41 @@ export default function Chat() {
           )}
         </div>
 
+        {pendingTool && (
+          <div className="px-4 pb-2">
+            <div className="mx-auto flex max-w-[820px] items-center justify-between gap-3 rounded-[14px] border px-4 py-3" style={{ borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border))', background: 'color-mix(in srgb, var(--accent-soft) 55%, var(--bg-panel))', boxShadow: 'var(--shadow-sm)' }}>
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--accent)' }}>Approval needed</div>
+                <div className="mt-1 truncate text-[13px] font-medium" style={{ color: 'var(--text)' }}>{pendingTool.summary}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  className="h-9 rounded-full border px-4 text-[12px] font-semibold transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)', background: 'transparent' }}
+                  onClick={async () => { const run = pendingToolRunRef.current; setPendingTool(null); pendingToolRunRef.current = null; pendingToolRunRef.current = null; if (run) await run(false); }}
+                >
+                  No
+                </button>
+                <button
+                  type="button"
+                  className="h-9 rounded-full px-4 text-[12px] font-semibold transition-colors"
+                  style={{ background: 'var(--accent)', color: 'white' }}
+                  onClick={async () => { const run = pendingToolRunRef.current; setPendingTool(null); pendingToolRunRef.current = null; pendingToolRunRef.current = null; if (run) await run(true); }}
+                >
+                  Yes
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <form
           className="px-4 pb-4 pt-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (streaming || send.kind === 'sending') {
               // if stale (no active stream/session), reset so next submit works immediately
-              if (!streamRef.current && !agentSessionId) { setSend({ kind: 'idle' }); setAgentStatus(''); setPendingTool(null); return; }
+              if (!streamRef.current && !agentSessionId) { setSend({ kind: 'idle' }); setAgentStatus(''); setPendingTool(null); pendingToolRunRef.current = null; return; }
               stop();
               return;
             }
@@ -986,15 +1255,9 @@ export default function Chat() {
                   </select>
                 </label>
 
-                {pendingTool && (
-                  <div className="mr-2 rounded-[10px] border px-2 py-1 text-[10px]" style={{ borderColor: 'var(--warning)', color: 'var(--text-muted)' }}>
-                    <span className="mr-2">Approve: {pendingTool.summary}</span>
-                    <button className="mr-1 underline" onClick={async () => { const req=pendingTool; setPendingTool(null); try { const a=req.args||{}; let result:any=null; if(req.name==='run_command') result=await workspaceRunCommand(activeProjectPath,String(a.command||''),Number(a.timeoutMs||120000),Boolean(a.background)); else if(req.name==='write_file') result=await workspaceWriteFile({projectPath:activeProjectPath,path:String(a.path||''),content:String(a.content??'')}); else if(req.name==='edit_file') result=await workspaceEditFile({projectPath:activeProjectPath,path:String(a.path||''),oldString:String(a.oldString??''),newString:String(a.newString??''),replaceAll:Boolean(a.replaceAll)}); else if(req.name==='read_file') result=await workspaceReadFile(activeProjectPath,String(a.path||'.')); else if(req.name==='list_dir') result=await workspaceListDir(activeProjectPath,String(a.path||'.')); else if(req.name==='search') result=await workspaceSearch(activeProjectPath,String(a.query||''),Number(a.maxResults||100)); await agentToolResult({sessionId:req.sessionId,toolCallId:req.toolCallId,approved:true,result}); } catch(e:any){ await agentToolResult({sessionId:req.sessionId,toolCallId:req.toolCallId,approved:true,error:e?.message||String(e)}); } }}>Yes</button>
-                    <button className="underline" onClick={async () => { const req=pendingTool; setPendingTool(null); await agentToolResult({sessionId:req.sessionId,toolCallId:req.toolCallId,approved:false,error:'User denied'}).catch(()=>{}); }}>No</button>
-                  </div>
-                )}
+
                 <select
-                  className="h-8 rounded-full border px-2.5 text-[10.5px] bg-transparent"
+                  className="h-8 rounded-full border px-2.5 text-[12.5px] font-medium bg-transparent"
                   style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-input)' }}
                   value={chatMode}
                   onChange={(e) => setChatMode(e.target.value as 'chat'|'build'|'plan')}
@@ -1004,6 +1267,18 @@ export default function Chat() {
                   <option value="build">Build</option>
                   <option value="plan">Plan</option>
                 </select>
+                {chatMode === 'build' && (
+                  <select
+                    className="h-8 rounded-full border px-2.5 text-[12.5px] font-medium bg-transparent"
+                    style={{ borderColor: 'color-mix(in srgb, var(--accent) 35%, var(--border))', color: 'var(--text-muted)', background: 'var(--bg-input)' }}
+                    value={accessMode}
+                    onChange={(e) => setAccessMode(e.target.value as 'accept-edits'|'full-access')}
+                    title="Accept edits: auto-approve file edits/writes. Auto: full access (auto-approve edits + commands)."
+                  >
+                    <option value="accept-edits">Accept edits</option>
+                    <option value="full-access">Auto (full access)</option>
+                  </select>
+                )}
                 <div className="flex items-center gap-1 rounded-full border px-1.5 h-8" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }} title="Reasoning effort">
                   <button
                     type="button"
@@ -1078,7 +1353,7 @@ export default function Chat() {
                 : streaming
                   ? (agentStatus || 'Generating response...')
                   : activeProjectPath && chatMode === 'chat'
-                    ? 'Project selected — switch to Build/Plan for file reading and refactors'
+                    ? 'Project selected — switch to Build/Plan for file actions'
                     : 'Enter to send / Shift+Enter for a new line'}
             </span>
             <span>{activeProjectPath ? `Project: ${activeProjectName || 'selected'}` : (providerId ? 'Key stays on this machine' : 'No provider selected')}</span>

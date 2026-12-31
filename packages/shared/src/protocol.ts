@@ -270,7 +270,7 @@ export const StreamErrorParams = z.object({
 export type StreamErrorParams = z.infer<typeof StreamErrorParams>;
 
 
-export const AgentMode = z.enum(['ask', 'auto-edit', 'plan']);
+export const AgentMode = z.enum(['ask', 'auto-edit', 'plan', 'full-access']);
 export type AgentMode = z.infer<typeof AgentMode>;
 
 export const AgentStartParams = z.object({
@@ -318,8 +318,8 @@ export const AgentToolResultParams = z.object({
   sessionId: z.string().min(1),
   toolCallId: z.string().min(1),
   approved: z.boolean(),
-  result: z.unknown().optional(),
-  error: z.string().max(20_000).optional(),
+  result: z.unknown().optional().nullable(),
+  error: z.string().max(20_000).optional().nullable(),
 });
 export type AgentToolResultParams = z.infer<typeof AgentToolResultParams>;
 

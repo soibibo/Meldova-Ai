@@ -669,7 +669,15 @@ pub async fn workspace_fetch_url(req: WorkspaceFetchRequest) -> AppResult<Value>
     tauri::async_runtime::spawn_blocking(move || {
         // minimal fetch via powershell Invoke-WebRequest to avoid adding reqwest; ok for MVP on Windows
         let script = format!("$r=Invoke-WebRequest -Uri '{}' -UseBasicParsing -TimeoutSec 20; $r.Content | Select-Object -First 1", req.url.replace("'","''"));
-        let out = std::process::Command::new("powershell").arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(script).output()
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(script);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output()
             .map_err(|e| AppError::Internal(format!("fetch failed: {e}")))?;
         let body = String::from_utf8_lossy(&out.stdout).chars().take(20000).collect::<String>();
         let err = String::from_utf8_lossy(&out.stderr).chars().take(4000).collect::<String>();
@@ -746,13 +754,13 @@ pub struct AgentToolResultRequest {
 
 #[tauri::command]
 pub async fn agent_tool_result(state: State<'_, AppState>, req: AgentToolResultRequest) -> AppResult<Value> {
-    let params = json!({
-        "sessionId": req.session_id,
-        "toolCallId": req.tool_call_id,
-        "approved": req.approved,
-        "result": req.result,
-        "error": req.error,
-    });
+    let mut params = serde_json::Map::new();
+    params.insert("sessionId".to_string(), json!(req.session_id));
+    params.insert("toolCallId".to_string(), json!(req.tool_call_id));
+    params.insert("approved".to_string(), json!(req.approved));
+    if let Some(result) = req.result { params.insert("result".to_string(), result); }
+    if let Some(error) = req.error { params.insert("error".to_string(), json!(error)); }
+    let params = Value::Object(params);
     let handle = state.sidecar.clone();
     tauri::async_runtime::spawn_blocking(move || handle.call("agent.tool_result", params, crate::sidecar::DEFAULT_TIMEOUT))
         .await.map_err(|err| AppError::Internal(err.to_string()))?

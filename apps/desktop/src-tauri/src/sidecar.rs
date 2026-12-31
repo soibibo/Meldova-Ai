@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use serde_json::{json, Value};
 
 use crate::error::{AppError, AppResult};
@@ -350,6 +353,10 @@ impl SidecarHandle {
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("ANTHROPIC_AUTH_TOKEN")
             .env_remove("GEMINI_API_KEY");
+        #[cfg(windows)]
+        {
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
         for (key, value) in &config.env {
             command.env(key, value);
         }

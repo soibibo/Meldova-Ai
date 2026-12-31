@@ -7,7 +7,6 @@ import { ptyCreate, ptyKill, ptyResize, ptyWrite, subscribePty } from '../lib/ip
 type Tab = { id: string; title: string; term: XTerm; fit: FitAddon };
 
 export default function Terminal() {
-  const containerRef = useRef<HTMLDivElement>(null);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const tabsRef = useRef<Tab[]>([]);
@@ -73,9 +72,9 @@ export default function Terminal() {
       <div className="flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-auto">
           {tabs.map((tab) => (
-            <div key={tab.id} className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] ${active === tab.id ? 'bg-[var(--bg-hover)]' : ''}`} style={{ color: 'var(--text-muted)' }}>
+            <div key={tab.id} className={`flex items-center gap-1 rounded-md px-2 py-1 text-[12px] ${active === tab.id ? 'bg-[var(--bg-hover)]' : ''}`} style={{ color: 'var(--text-muted)' }}>
               <button onClick={() => setActive(tab.id)}>{tab.title}</button>
-              <button onClick={() => void closeTab(tab.id)} className="text-[10px] opacity-70">×</button>
+              <button onClick={() => void closeTab(tab.id)} className="text-[11px] opacity-70">×</button>
             </div>
           ))}
         </div>
@@ -85,7 +84,7 @@ export default function Terminal() {
         {tabs.map((tab) => (
           <div key={tab.id} id={`term-${tab.id}`} className={active === tab.id ? 'h-full w-full' : 'hidden h-full w-full'} />
         ))}
-        {tabs.length === 0 && <div className="p-4 text-[12px]" style={{ color: 'var(--text-faint)' }}>No terminal.</div>}
+        {tabs.length === 0 && <div className="p-4 text-[13px]" style={{ color: 'var(--text-faint)' }}>No terminal.</div>}
       </div>
     </section>
   );
