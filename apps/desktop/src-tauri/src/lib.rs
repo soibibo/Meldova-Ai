@@ -11,9 +11,9 @@ pub mod commands;
 pub mod error;
 pub mod paths;
 pub mod platform;
+pub mod pty;
 pub mod sidecar;
 pub mod workspace;
-pub mod pty;
 
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -24,8 +24,8 @@ use tracing_subscriber::EnvFilter;
 use commands::AppState;
 use paths::AppPaths;
 use platform::secrets::SERVICE;
-use sidecar::{SidecarHandle, SupervisorConfig};
 use pty::PtyManager;
+use sidecar::{SidecarHandle, SupervisorConfig};
 
 fn now_ms() -> u128 {
     std::time::SystemTime::now()

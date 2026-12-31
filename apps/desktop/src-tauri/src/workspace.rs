@@ -28,8 +28,9 @@ pub fn normalize_project_root(project_path: &str) -> AppResult<PathBuf> {
     if raw.as_os_str().is_empty() {
         return Err(AppError::Invalid("projectPath is required".into()));
     }
-    let canon = fs::canonicalize(&raw)
-        .map_err(|_| AppError::Invalid(format!("Project path does not exist: {}", raw.display())))?;
+    let canon = fs::canonicalize(&raw).map_err(|_| {
+        AppError::Invalid(format!("Project path does not exist: {}", raw.display()))
+    })?;
     if !canon.is_dir() {
         return Err(AppError::Invalid("projectPath must be a directory".into()));
     }
@@ -41,7 +42,11 @@ pub fn normalize_project_root(project_path: &str) -> AppResult<PathBuf> {
 pub fn resolve_inside_project(project_root: &Path, input: &str) -> AppResult<PathBuf> {
     let candidate = {
         let p = PathBuf::from(input);
-        if p.is_absolute() { p } else { project_root.join(p) }
+        if p.is_absolute() {
+            p
+        } else {
+            project_root.join(p)
+        }
     };
 
     // If it exists, canonicalize fully.
@@ -76,17 +81,25 @@ fn ensure_inside(project_root: &Path, resolved: &Path) -> AppResult<()> {
     // Case-insensitive check on Windows
     let root_s = root.to_string_lossy().to_lowercase();
     let norm_s = norm.to_string_lossy().to_lowercase();
-    let prefix = if root_s.ends_with('\\') { root_s.clone() } else { format!("{}\\", root_s) };
+    let prefix = if root_s.ends_with('\\') {
+        root_s.clone()
+    } else {
+        format!("{}\\", root_s)
+    };
     if norm_s == root_s || norm_s.starts_with(&prefix) {
         Ok(())
     } else {
-        Err(AppError::Forbidden(format!("Path is outside the project: {}", resolved.display())))
+        Err(AppError::Forbidden(format!(
+            "Path is outside the project: {}",
+            resolved.display()
+        )))
     }
 }
 
 pub fn read_file(project_root: &Path, path: &str) -> AppResult<Value> {
     let full = resolve_inside_project(project_root, path)?;
-    let meta = fs::metadata(&full).map_err(|e| AppError::Internal(format!("read metadata failed: {e}")))?;
+    let meta = fs::metadata(&full)
+        .map_err(|e| AppError::Internal(format!("read metadata failed: {e}")))?;
     if meta.is_dir() {
         return Err(AppError::Invalid(format!(
             "Path is a directory, not a file: {}. Use list_dir to inspect directory contents.",
@@ -94,7 +107,9 @@ pub fn read_file(project_root: &Path, path: &str) -> AppResult<Value> {
         )));
     }
     if meta.len() > 2_000_000 {
-        return Err(AppError::Invalid("File too large to read (2MB limit)".into()));
+        return Err(AppError::Invalid(
+            "File too large to read (2MB limit)".into(),
+        ));
     }
     let bytes = fs::read(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
     let content = String::from_utf8_lossy(&bytes).to_string();
@@ -110,7 +125,9 @@ pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
         let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
         let name = item.file_name().to_string_lossy().to_string();
         // hide common noise
-        if name == ".git" || name == "node_modules" || name == "target" || name == "dist" { continue; }
+        if name == ".git" || name == "node_modules" || name == "target" || name == "dist" {
+            continue;
+        }
         entries.push(FileEntry {
             name,
             path: item.path().display().to_string(),
@@ -118,7 +135,11 @@ pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
             size: meta.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
         });
     }
-    entries.sort_by(|a,b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     Ok(json!({ "path": full.display().to_string(), "entries": entries }))
 }
 
@@ -133,36 +154,57 @@ pub struct CheckpointRecord {
 pub fn checkpoint_file(project_root: &Path, path: &str) -> AppResult<CheckpointRecord> {
     let full = resolve_inside_project(project_root, path)?;
     if full.exists() {
-        let meta = fs::metadata(&full).map_err(|e| AppError::Internal(format!("metadata failed: {e}")))?;
-        if meta.is_dir() { return Err(AppError::Invalid("Cannot checkpoint a directory".into())); }
+        let meta =
+            fs::metadata(&full).map_err(|e| AppError::Internal(format!("metadata failed: {e}")))?;
+        if meta.is_dir() {
+            return Err(AppError::Invalid("Cannot checkpoint a directory".into()));
+        }
         let bytes = fs::read(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
-        Ok(CheckpointRecord { path: full.display().to_string(), existed: true, previous_content: Some(String::from_utf8_lossy(&bytes).to_string()) })
+        Ok(CheckpointRecord {
+            path: full.display().to_string(),
+            existed: true,
+            previous_content: Some(String::from_utf8_lossy(&bytes).to_string()),
+        })
     } else {
-        Ok(CheckpointRecord { path: full.display().to_string(), existed: false, previous_content: None })
+        Ok(CheckpointRecord {
+            path: full.display().to_string(),
+            existed: false,
+            previous_content: None,
+        })
     }
 }
 
 pub fn restore_checkpoint(record: &CheckpointRecord) -> AppResult<()> {
     let path = PathBuf::from(&record.path);
     if record.existed {
-        if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?; }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?;
+        }
         fs::write(&path, record.previous_content.clone().unwrap_or_default())
             .map_err(|e| AppError::Internal(format!("restore write failed: {e}")))?;
     } else if path.exists() {
-        fs::remove_file(&path).map_err(|e| AppError::Internal(format!("restore delete failed: {e}")))?;
+        fs::remove_file(&path)
+            .map_err(|e| AppError::Internal(format!("restore delete failed: {e}")))?;
     }
     Ok(())
 }
 
 fn line_count(s: &str) -> i64 {
-    if s.is_empty() { 0 } else { s.lines().count() as i64 }
+    if s.is_empty() {
+        0
+    } else {
+        s.lines().count() as i64
+    }
 }
 
 pub fn write_file(project_root: &Path, path: &str, content: &str) -> AppResult<Value> {
     let full = resolve_inside_project(project_root, path)?;
     let old = fs::read_to_string(&full).ok();
     let existed = full.exists();
-    if let Some(parent) = full.parent() { fs::create_dir_all(parent).map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?; }
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?;
+    }
     fs::write(&full, content).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
     let (added, removed) = match old {
         Some(prev) => {
@@ -181,15 +223,36 @@ pub fn write_file(project_root: &Path, path: &str, content: &str) -> AppResult<V
     }))
 }
 
-pub fn edit_file(project_root: &Path, path: &str, old_string: &str, new_string: &str, replace_all: bool) -> AppResult<Value> {
+pub fn edit_file(
+    project_root: &Path,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> AppResult<Value> {
     let full = resolve_inside_project(project_root, path)?;
-    let original = fs::read_to_string(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
-    if old_string == new_string { return Err(AppError::Invalid("oldString and newString must differ".into())); }
+    let original =
+        fs::read_to_string(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
+    if old_string == new_string {
+        return Err(AppError::Invalid(
+            "oldString and newString must differ".into(),
+        ));
+    }
     let count = original.matches(old_string).count();
-    if count == 0 { return Err(AppError::Invalid("oldString not found".into())); }
-    if count > 1 && !replace_all { return Err(AppError::Invalid(format!("oldString matched {count} times; provide more context or set replaceAll"))); }
+    if count == 0 {
+        return Err(AppError::Invalid("oldString not found".into()));
+    }
+    if count > 1 && !replace_all {
+        return Err(AppError::Invalid(format!(
+            "oldString matched {count} times; provide more context or set replaceAll"
+        )));
+    }
     let replacements = if replace_all { count } else { 1 };
-    let updated = if replace_all { original.replace(old_string, new_string) } else { original.replacen(old_string, new_string, 1) };
+    let updated = if replace_all {
+        original.replace(old_string, new_string)
+    } else {
+        original.replacen(old_string, new_string, 1)
+    };
     let old_lines = line_count(old_string) * (replacements as i64);
     let new_lines = line_count(new_string) * (replacements as i64);
     let added = (new_lines - old_lines).max(0);
@@ -208,13 +271,19 @@ pub fn search_in_files(project_root: &Path, query: &str, max_results: usize) -> 
     let mut results: Vec<Value> = Vec::new();
     let q = query.to_lowercase();
     fn walk(dir: &Path, q: &str, out: &mut Vec<Value>, max: usize, root: &Path) -> AppResult<()> {
-        if out.len() >= max { return Ok(()); }
+        if out.len() >= max {
+            return Ok(());
+        }
         for item in fs::read_dir(dir).map_err(|e| AppError::Internal(e.to_string()))? {
-            if out.len() >= max { break; }
+            if out.len() >= max {
+                break;
+            }
             let item = item.map_err(|e| AppError::Internal(e.to_string()))?;
             let path = item.path();
             let name = item.file_name().to_string_lossy().to_string();
-            if name == ".git" || name == "node_modules" || name == "target" || name == "dist" { continue; }
+            if name == ".git" || name == "node_modules" || name == "target" || name == "dist" {
+                continue;
+            }
             let meta = item.metadata().ok();
             if meta.as_ref().map(|m| m.is_dir()).unwrap_or(false) {
                 walk(&path, q, out, max, root)?;
@@ -222,9 +291,15 @@ pub fn search_in_files(project_root: &Path, query: &str, max_results: usize) -> 
                 if let Ok(text) = fs::read_to_string(&path) {
                     for (i, line) in text.lines().enumerate() {
                         if line.to_lowercase().contains(q) {
-                            let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+                            let rel = path
+                                .strip_prefix(root)
+                                .unwrap_or(&path)
+                                .display()
+                                .to_string();
                             out.push(json!({ "path": rel, "line": i + 1, "text": line.chars().take(400).collect::<String>() }));
-                            if out.len() >= max { break; }
+                            if out.len() >= max {
+                                break;
+                            }
                         }
                     }
                 }
@@ -232,14 +307,28 @@ pub fn search_in_files(project_root: &Path, query: &str, max_results: usize) -> 
         }
         Ok(())
     }
-    walk(project_root, &q, &mut results, max_results.max(1).min(200), project_root)?;
+    walk(
+        project_root,
+        &q,
+        &mut results,
+        max_results.max(1).min(200),
+        project_root,
+    )?;
     Ok(json!({ "query": query, "results": results }))
 }
 
-pub fn run_command(project_root: &Path, command: &str, timeout_ms: u64, background: bool) -> AppResult<Value> {
+pub fn run_command(
+    project_root: &Path,
+    command: &str,
+    timeout_ms: u64,
+    background: bool,
+) -> AppResult<Value> {
     // Run via PowerShell on Windows.
     let mut cmd = Command::new("powershell");
-    cmd.arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(command);
+    cmd.arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(command);
     cmd.current_dir(project_root);
     #[cfg(windows)]
     {
@@ -248,15 +337,27 @@ pub fn run_command(project_root: &Path, command: &str, timeout_ms: u64, backgrou
     }
 
     if background {
-        let child = cmd.spawn().map_err(|e| AppError::Internal(format!("command failed to start: {e}")))?;
-        return Ok(json!({ "pid": child.id(), "background": true, "message": "Command started in background" }));
+        let child = cmd
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("command failed to start: {e}")))?;
+        return Ok(
+            json!({ "pid": child.id(), "background": true, "message": "Command started in background" }),
+        );
     }
 
     let start = std::time::Instant::now();
-    let output = cmd.output().map_err(|e| AppError::Internal(format!("command failed to start: {e}")))?;
+    let output = cmd
+        .output()
+        .map_err(|e| AppError::Internal(format!("command failed to start: {e}")))?;
     let duration_ms = start.elapsed().as_millis() as u64;
-    let stdout = String::from_utf8_lossy(&output.stdout).chars().take(20000).collect::<String>();
-    let stderr = String::from_utf8_lossy(&output.stderr).chars().take(20000).collect::<String>();
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .chars()
+        .take(20000)
+        .collect::<String>();
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .chars()
+        .take(20000)
+        .collect::<String>();
     Ok(json!({
         "exitCode": output.status.code(),
         "stdout": stdout,

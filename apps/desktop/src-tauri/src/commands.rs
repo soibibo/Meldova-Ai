@@ -467,7 +467,11 @@ pub async fn models_list(state: State<'_, AppState>, provider_id: String) -> App
 pub async fn conversations_list(state: State<'_, AppState>) -> AppResult<Value> {
     let handle = state.sidecar.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        handle.call("conversations.list", json!({}), crate::sidecar::DEFAULT_TIMEOUT)
+        handle.call(
+            "conversations.list",
+            json!({}),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
     })
     .await
     .map_err(|err| AppError::Internal(err.to_string()))?
@@ -500,7 +504,6 @@ pub async fn conversations_remove(state: State<'_, AppState>, id: String) -> App
     .await
     .map_err(|err| AppError::Internal(err.to_string()))?
 }
-
 
 // ---------------------------------------------------------------------------
 // Workspace / agent tools (Phase 2)
@@ -560,14 +563,22 @@ fn ensure_project_root(project_path: &str) -> AppResult<std::path::PathBuf> {
     crate::workspace::normalize_project_root(project_path)
 }
 
-fn guard_outside(project_root: &std::path::Path, path: &str, approved_outside: bool) -> AppResult<std::path::PathBuf> {
+fn guard_outside(
+    project_root: &std::path::Path,
+    path: &str,
+    approved_outside: bool,
+) -> AppResult<std::path::PathBuf> {
     match crate::workspace::resolve_inside_project(project_root, path) {
         Ok(p) => Ok(p),
         Err(AppError::Forbidden(msg)) if approved_outside => {
             // explicit user approval: allow absolute/relative path resolution without project containment
             let candidate = {
                 let p = std::path::PathBuf::from(path);
-                if p.is_absolute() { p } else { project_root.join(p) }
+                if p.is_absolute() {
+                    p
+                } else {
+                    project_root.join(p)
+                }
             };
             Ok(candidate)
         }
@@ -580,7 +591,9 @@ pub async fn workspace_read_file(req: WorkspacePathRequest) -> AppResult<Value> 
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
         crate::workspace::read_file(&root, &req.path)
-    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
@@ -588,7 +601,9 @@ pub async fn workspace_list_dir(req: WorkspacePathRequest) -> AppResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
         crate::workspace::list_dir(&root, &req.path)
-    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
@@ -596,11 +611,16 @@ pub async fn workspace_search(req: WorkspaceSearchRequest) -> AppResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
         crate::workspace::search_in_files(&root, &req.query, req.max_results.unwrap_or(100))
-    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
-pub async fn workspace_write_file(state: State<'_, AppState>, req: WorkspaceWriteRequest) -> AppResult<Value> {
+pub async fn workspace_write_file(
+    state: State<'_, AppState>,
+    req: WorkspaceWriteRequest,
+) -> AppResult<Value> {
     let undo_stack = state.undo_stack.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
@@ -626,7 +646,10 @@ pub async fn workspace_write_file(state: State<'_, AppState>, req: WorkspaceWrit
 }
 
 #[tauri::command]
-pub async fn workspace_edit_file(state: State<'_, AppState>, req: WorkspaceEditRequest) -> AppResult<Value> {
+pub async fn workspace_edit_file(
+    state: State<'_, AppState>,
+    req: WorkspaceEditRequest,
+) -> AppResult<Value> {
     let undo_stack = state.undo_stack.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
@@ -660,8 +683,15 @@ pub async fn workspace_edit_file(state: State<'_, AppState>, req: WorkspaceEditR
 pub async fn workspace_run_command(req: WorkspaceRunRequest) -> AppResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
-        crate::workspace::run_command(&root, &req.command, req.timeout_ms.unwrap_or(120_000), req.background.unwrap_or(false))
-    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+        crate::workspace::run_command(
+            &root,
+            &req.command,
+            req.timeout_ms.unwrap_or(120_000),
+            req.background.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
@@ -687,28 +717,42 @@ pub async fn workspace_fetch_url(req: WorkspaceFetchRequest) -> AppResult<Value>
 }
 
 #[tauri::command]
-pub async fn workspace_checkpoint(state: State<'_, AppState>, req: WorkspacePathRequest) -> AppResult<Value> {
+pub async fn workspace_checkpoint(
+    state: State<'_, AppState>,
+    req: WorkspacePathRequest,
+) -> AppResult<Value> {
     let undo_stack = state.undo_stack.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
         let cp = crate::workspace::checkpoint_file(&root, &req.path)?;
         let path = cp.path.clone();
         let existed = cp.existed;
-        undo_stack.lock().map_err(|_| AppError::Internal("undo lock poisoned".into()))?.push(cp);
+        undo_stack
+            .lock()
+            .map_err(|_| AppError::Internal("undo lock poisoned".into()))?
+            .push(cp);
         Ok(json!({ "path": path, "existed": existed }))
-    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
 pub async fn workspace_undo(state: State<'_, AppState>) -> AppResult<Value> {
     let undo_stack = state.undo_stack.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut stack = undo_stack.lock().map_err(|_| AppError::Internal("undo lock poisoned".into()))?;
-        let Some(record) = stack.pop() else { return Err(AppError::Invalid("Nothing to undo".into())); };
+        let mut stack = undo_stack
+            .lock()
+            .map_err(|_| AppError::Internal("undo lock poisoned".into()))?;
+        let Some(record) = stack.pop() else {
+            return Err(AppError::Invalid("Nothing to undo".into()));
+        };
         let path = record.path.clone();
         crate::workspace::restore_checkpoint(&record)?;
         Ok(json!({ "restored": path, "remaining": stack.len() }))
-    }).await.map_err(|e| AppError::Internal(e.to_string()))?
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 // Agent proxy (sidecar owns the loop)
@@ -733,13 +777,24 @@ pub async fn agent_start(state: State<'_, AppState>, req: AgentStartRequest) -> 
         "prompt": req.prompt,
         "mode": req.mode.unwrap_or_else(|| "ask".to_string()),
     });
-    if let Some(model) = req.model.filter(|m| !m.trim().is_empty()) { params["model"] = json!(model); }
-    if let Some(conversation_id) = req.conversation_id.filter(|c| !c.trim().is_empty()) { params["conversationId"] = json!(conversation_id); }
-    if let Some(reasoning) = req.reasoning.filter(|r| !r.trim().is_empty()) { params["reasoning"] = json!(reasoning); }
-    if let Some(key) = api_key { params["apiKey"] = json!(key); }
+    if let Some(model) = req.model.filter(|m| !m.trim().is_empty()) {
+        params["model"] = json!(model);
+    }
+    if let Some(conversation_id) = req.conversation_id.filter(|c| !c.trim().is_empty()) {
+        params["conversationId"] = json!(conversation_id);
+    }
+    if let Some(reasoning) = req.reasoning.filter(|r| !r.trim().is_empty()) {
+        params["reasoning"] = json!(reasoning);
+    }
+    if let Some(key) = api_key {
+        params["apiKey"] = json!(key);
+    }
     let handle = state.sidecar.clone();
-    tauri::async_runtime::spawn_blocking(move || handle.call("agent.start", params, crate::sidecar::DEFAULT_TIMEOUT))
-        .await.map_err(|err| AppError::Internal(err.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call("agent.start", params, crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
 }
 
 #[derive(Deserialize)]
@@ -753,39 +808,72 @@ pub struct AgentToolResultRequest {
 }
 
 #[tauri::command]
-pub async fn agent_tool_result(state: State<'_, AppState>, req: AgentToolResultRequest) -> AppResult<Value> {
+pub async fn agent_tool_result(
+    state: State<'_, AppState>,
+    req: AgentToolResultRequest,
+) -> AppResult<Value> {
     let mut params = serde_json::Map::new();
     params.insert("sessionId".to_string(), json!(req.session_id));
     params.insert("toolCallId".to_string(), json!(req.tool_call_id));
     params.insert("approved".to_string(), json!(req.approved));
-    if let Some(result) = req.result { params.insert("result".to_string(), result); }
-    if let Some(error) = req.error { params.insert("error".to_string(), json!(error)); }
+    if let Some(result) = req.result {
+        params.insert("result".to_string(), result);
+    }
+    if let Some(error) = req.error {
+        params.insert("error".to_string(), json!(error));
+    }
     let params = Value::Object(params);
     let handle = state.sidecar.clone();
-    tauri::async_runtime::spawn_blocking(move || handle.call("agent.tool_result", params, crate::sidecar::DEFAULT_TIMEOUT))
-        .await.map_err(|err| AppError::Internal(err.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call("agent.tool_result", params, crate::sidecar::DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn agent_cancel(state: State<'_, AppState>, session_id: String) -> AppResult<Value> {
     let handle = state.sidecar.clone();
-    tauri::async_runtime::spawn_blocking(move || handle.call("agent.cancel", json!({"sessionId": session_id}), crate::sidecar::DEFAULT_TIMEOUT))
-        .await.map_err(|err| AppError::Internal(err.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.call(
+            "agent.cancel",
+            json!({"sessionId": session_id}),
+            crate::sidecar::DEFAULT_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(err.to_string()))?
 }
 
 // PTY
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PtyCreateRequest { pub cwd: Option<String>, pub cols: Option<u16>, pub rows: Option<u16> }
+pub struct PtyCreateRequest {
+    pub cwd: Option<String>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+}
 
 #[tauri::command]
-pub fn pty_create(app: AppHandle, state: State<'_, AppState>, req: PtyCreateRequest) -> AppResult<String> {
-    state.pty.create(app, req.cwd, req.cols.unwrap_or(120), req.rows.unwrap_or(30))
+pub fn pty_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: PtyCreateRequest,
+) -> AppResult<String> {
+    state.pty.create(
+        app,
+        req.cwd,
+        req.cols.unwrap_or(120),
+        req.rows.unwrap_or(30),
+    )
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PtyWriteRequest { pub id: String, pub data: String }
+pub struct PtyWriteRequest {
+    pub id: String,
+    pub data: String,
+}
 
 #[tauri::command]
 pub fn pty_write(state: State<'_, AppState>, req: PtyWriteRequest) -> AppResult<()> {
@@ -794,7 +882,11 @@ pub fn pty_write(state: State<'_, AppState>, req: PtyWriteRequest) -> AppResult<
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PtyResizeRequest { pub id: String, pub cols: u16, pub rows: u16 }
+pub struct PtyResizeRequest {
+    pub id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
 
 #[tauri::command]
 pub fn pty_resize(state: State<'_, AppState>, req: PtyResizeRequest) -> AppResult<()> {
@@ -805,7 +897,6 @@ pub fn pty_resize(state: State<'_, AppState>, req: PtyResizeRequest) -> AppResul
 pub fn pty_kill(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.pty.kill(&id)
 }
-
 
 #[tauri::command]
 pub async fn pick_project_folder() -> AppResult<Option<String>> {
