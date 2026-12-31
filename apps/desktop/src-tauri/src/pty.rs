@@ -32,6 +32,12 @@ pub struct PtyExit {
     pub exit_code: Option<u32>,
 }
 
+impl Default for PtyManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PtyManager {
     pub fn new() -> Self {
         Self {
@@ -110,7 +116,7 @@ impl PtyManager {
                 let mut st = manager_for_thread.inner.lock().ok();
                 if let Some(st) = st.as_mut() {
                     if let Some(mut session) = st.sessions.remove(&id_for_thread) {
-                        session.child.wait().ok().and_then(|s| Some(s.exit_code()))
+                        session.child.wait().ok().map(|s| s.exit_code())
                     } else { None }
                 } else { None }
             };

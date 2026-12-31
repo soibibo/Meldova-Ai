@@ -216,7 +216,7 @@ pub fn write_file(project_root: &Path, path: &str, content: &str) -> AppResult<V
     };
     Ok(json!({
         "path": full.display().to_string(),
-        "bytes": content.as_bytes().len(),
+        "bytes": content.len(),
         "existed": existed,
         "added": added,
         "removed": removed
@@ -311,7 +311,7 @@ pub fn search_in_files(project_root: &Path, query: &str, max_results: usize) -> 
         project_root,
         &q,
         &mut results,
-        max_results.max(1).min(200),
+        max_results.clamp(1, 200),
         project_root,
     )?;
     Ok(json!({ "query": query, "results": results }))

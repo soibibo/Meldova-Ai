@@ -570,7 +570,7 @@ fn guard_outside(
 ) -> AppResult<std::path::PathBuf> {
     match crate::workspace::resolve_inside_project(project_root, path) {
         Ok(p) => Ok(p),
-        Err(AppError::Forbidden(msg)) if approved_outside => {
+        Err(AppError::Forbidden(_msg)) if approved_outside => {
             // explicit user approval: allow absolute/relative path resolution without project containment
             let candidate = {
                 let p = std::path::PathBuf::from(path);
@@ -638,7 +638,7 @@ pub async fn workspace_write_file(
             let candidate = { let p = std::path::PathBuf::from(&req.path); if p.is_absolute() { p } else { root.join(&req.path) } };
             if let Some(parent) = candidate.parent() { std::fs::create_dir_all(parent).map_err(|e| AppError::Internal(format!("mkdir failed: {e}")))?; }
             std::fs::write(&candidate, &req.content).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
-            Ok(json!({ "path": candidate.display().to_string(), "bytes": req.content.as_bytes().len(), "outsideProject": true }))
+            Ok(json!({ "path": candidate.display().to_string(), "bytes": req.content.len(), "outsideProject": true }))
         } else {
             crate::workspace::write_file(&root, &req.path, &req.content)
         }
