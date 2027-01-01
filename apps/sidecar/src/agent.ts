@@ -97,7 +97,8 @@ export class AgentRunner {
           const looksLikeTool =
             /```(?:tool|json)?\s*\{[\s\S]*"name"\s*:/i.test(reply) ||
             /\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(?:args|arguments|parameters|input)"/i.test(reply) ||
-            /DSML\s*\|\s*invoke/i.test(reply) ||
+            /DSML\s*[|｜]\s*invoke/i.test(reply) ||
+            /<\s*[|｜]?\s*DSML\s*[|｜]\s*(invoke|calls)/i.test(reply) ||
             /<\s*invoke\b[^>]*name\s*=/i.test(reply);
           if (looksLikeTool) {
             const malformedAttempts = (messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('TOOL_PARSE_ERROR')).length);
@@ -170,22 +171,40 @@ export class AgentRunner {
     let text = '';
     let emitted = 0;
 
-    const emitSafe = (final: boolean) => {
-      const lower = text.toLowerCase();
+    const findToolStart = (s: string): number => {
+      const lower = s.toLowerCase();
+      const idxs: number[] = [];
       const fenceIdx = lower.indexOf(fence);
-      if (fenceIdx !== -1) {
-        if (fenceIdx > emitted) {
-          this.#events.delta({ sessionId: session.id, text: text.slice(emitted, fenceIdx) });
-          emitted = fenceIdx;
+      if (fenceIdx !== -1) idxs.push(fenceIdx);
+      // DSML / XML-like tool markup
+      const dsmlIdx = lower.search(/<\s*[|｜]\s*dsml\s*[|｜]\s*(invoke|calls)|[|｜]\s*dsml\s*[|｜]\s*(invoke|calls)|<\s*invoke\b/);
+      if (dsmlIdx !== -1) idxs.push(dsmlIdx);
+      // Raw JSON tool call (best-effort)
+      const jsonIdx = lower.search(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(args|arguments|parameters|input)"/);
+      if (jsonIdx !== -1) idxs.push(jsonIdx);
+      return idxs.length ? Math.min(...idxs) : -1;
+    };
+
+    const emitSafe = (final: boolean) => {
+      const toolIdx = findToolStart(text);
+      if (toolIdx !== -1) {
+        if (toolIdx > emitted) {
+          this.#events.delta({ sessionId: session.id, text: text.slice(emitted, toolIdx) });
+          emitted = toolIdx;
         }
-        return;
+        return; // hold everything from tool start onward
       }
       let hold = 0;
       if (!final) {
+        const lower = text.toLowerCase();
         const maxHold = Math.min(text.length, fence.length - 1);
         for (let k = maxHold; k > 0; k--) {
           if (fence.startsWith(lower.slice(text.length - k))) { hold = k; break; }
         }
+        // Hold partial DSML/XML markers
+        const tail = lower.slice(Math.max(0, lower.length - 40));
+        const markers = ['<', '<|', '< |', '|', '｜', '| d', '| ds', '| dsm', '| dsml', '｜ d', '｜ ds', '｜ dsm', '｜ dsml', '<｜', '< ｜'];
+        for (const m of markers) { if (tail.endsWith(m)) { hold = Math.max(hold, m.length); } }
       }
       const upto = text.length - hold;
       if (upto > emitted) {
@@ -268,17 +287,30 @@ function extractFirstJsonObject(text: string): string | null {
 }
 
 function parseDsmlToolCall(text: string): { name: string; args: Record<string, unknown> } | null {
-  // Handles DSML-like markup:
-  // | DSML | invoke name="list_dir"> < | DSML | parameter name="args">{"path":"."}</ | DSML | parameter> < / | DSML | invoke>
-  const invokeRe = /(?:\|\s*DSML\s*\|\s*invoke|<\s*invoke)\s+name="([^"]+)"[^>]*>([\s\S]*?)(?:<\s*\/\s*\|\s*DSML\s*\|\s*invoke|<\s*\/\s*invoke\s*>)/i;
+  // Handles DSML-like markup variants, e.g.:
+  // < | DSML | invoke name="list_dir"> < | DSML | parameter name="args" >{"path":"."} < / | DSML | parameter> < / | DSML | invoke>
+  const invokeRe = /(?:<\s*[|｜]\s*DSML\s*[|｜]\s*invoke|[|｜]\s*DSML\s*[|｜]\s*invoke|<\s*invoke)\b[^>]*\bname\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)(?:<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke|[|｜]\s*\/\s*DSML\s*[|｜]\s*invoke|<\s*\/\s*invoke\s*>)/i;
   const m = text.match(invokeRe);
-  if (!m) return null;
+  if (!m) {
+    // Fallback: name + JSON args blob nearby
+    const name = text.match(/(?:DSML[^\n]{0,40}invoke|invoke)[^\n]{0,120}?name\s*=\s*"([^"]+)"/i)?.[1]?.trim();
+    if (!name) return null;
+    const obj = text.match(/\{[\s\S]*\}/)?.[0];
+    if (obj) {
+      const parsed = looseJsonParse(obj);
+      const norm = normalizeToolCall(parsed) || (parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { name, args: parsed as Record<string, unknown> } : null);
+      if (norm) return norm.name ? norm : { name, args: (norm as any).args || {} };
+      const salvaged = salvageToolJson(obj);
+      if (salvaged) return { name, args: salvaged.args || {} };
+    }
+    return null;
+  }
   const name = m[1]?.trim();
   const body = m[2] ?? '';
   if (!name) return null;
 
   const args: Record<string, unknown> = {};
-  const paramRe = /(?:\|\s*DSML\s*\|\s*parameter|<\s*parameter)\s+name="([^"]+)"[^>]*>([\s\S]*?)(?:<\s*\/\s*\|\s*DSML\s*\|\s*parameter|<\s*\/\s*parameter\s*>)/gi;
+  const paramRe = /(?:<\s*[|｜]\s*DSML\s*[|｜]\s*parameter|[|｜]\s*DSML\s*[|｜]\s*parameter|<\s*parameter)\b[^>]*\bname\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)(?:<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*parameter|[|｜]\s*\/\s*DSML\s*[|｜]\s*parameter|<\s*\/\s*parameter\s*>)/gi;
   let p: RegExpExecArray | null;
   let any = false;
   while ((p = paramRe.exec(body)) !== null) {
@@ -289,16 +321,25 @@ function parseDsmlToolCall(text: string): { name: string; args: Record<string, u
     if (key === 'args' || key === 'arguments' || key === 'input' || key === 'parameters') {
       const parsed = looseJsonParse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { name, args: parsed as Record<string, unknown> };
+      const salvaged = salvageToolJson(raw);
+      if (salvaged?.args) return { name, args: salvaged.args };
       if (typeof parsed === 'string') { args[key] = parsed; continue; }
     }
     const parsed = looseJsonParse(raw);
-    args[key] = parsed ?? raw;
+    if (parsed !== null) args[key] = parsed;
+    else {
+      const salvaged = salvageToolJson(raw);
+      if (salvaged?.args && Object.keys(salvaged.args).length > 0) Object.assign(args, salvaged.args);
+      else args[key] = raw;
+    }
   }
 
   if (any) return { name, args };
   // Maybe the body itself is JSON args.
   const parsedBody = looseJsonParse(body.trim());
   if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) return { name, args: parsedBody as Record<string, unknown> };
+  const salvaged = salvageToolJson(body);
+  if (salvaged?.args) return { name, args: salvaged.args };
   return { name, args: {} };
 }
 

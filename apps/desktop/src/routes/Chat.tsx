@@ -8,7 +8,7 @@
  * Keys never reach this component: sending only names a provider, and the shell
  * attaches the key for that single turn.
  */
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from 'react';
 import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/shared';
 import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, workspaceUndo, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
 import { chatReducer, emptyChat } from '../app/chatState';
@@ -247,6 +247,84 @@ function DiffPreview({ oldStr, newStr, path, maxHeight = 340 }: { oldStr: string
       </table>
     </div>
   );
+}
+
+const ANSI_FG: Record<number, string> = {
+  30: '#3a3a3a', 31: '#f14c4c', 32: '#23d18b', 33: '#f5f543', 34: '#3b8eea', 35: '#d670d6', 36: '#29b8db', 37: '#e5e5e5',
+  90: '#666666', 91: '#f14c4c', 92: '#23d18b', 93: '#f5f543', 94: '#3b8eea', 95: '#d670d6', 96: '#29b8db', 97: '#ffffff',
+};
+
+function ansiToSpans(input: string): { text: string; style: CSSProperties }[] {
+  const out: { text: string; style: CSSProperties }[] = [];
+  // eslint-disable-next-line no-control-regex -- ANSI escape sequences
+  const re = /\x1b\[([0-9;]*)m/g;
+  let last = 0;
+  let fg: string | undefined;
+  let bold = false;
+  let dim = false;
+  let italic = false;
+  let underline = false;
+  const flush = (text: string) => {
+    if (!text) return;
+    const style: CSSProperties = {};
+    if (fg) style.color = fg;
+    if (bold) style.fontWeight = 700;
+    if (dim) style.opacity = 0.75;
+    if (italic) style.fontStyle = 'italic';
+    if (underline) style.textDecoration = 'underline';
+    out.push({ text, style });
+  };
+  for (let m = re.exec(input); m; m = re.exec(input)) {
+    flush(input.slice(last, m.index));
+    last = re.lastIndex;
+    const codes = (m[1] || '0').split(';').filter(Boolean).map((n) => Number(n));
+    if (codes.length === 0) codes.push(0);
+    for (const code of codes) {
+      if (code === 0) { fg = undefined; bold = false; dim = false; italic = false; underline = false; }
+      else if (code === 1) bold = true;
+      else if (code === 2) dim = true;
+      else if (code === 3) italic = true;
+      else if (code === 4) underline = true;
+      else if (code === 22) { bold = false; dim = false; }
+      else if (code === 23) italic = false;
+      else if (code === 24) underline = false;
+      else if (ANSI_FG[code]) fg = ANSI_FG[code];
+      else if (code === 39) fg = undefined;
+    }
+  }
+  flush(input.slice(last));
+  return out.length ? out : [{ text: input, style: {} }];
+}
+
+function TerminalOutput({ text }: { text: string }) {
+  // Normalize CRLF and strip cursor control sequences (keep SGR colors)
+  const cleaned = text
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    // eslint-disable-next-line no-control-regex -- ANSI escape sequences
+    .replace(/\x1b\[[0-9;?]*[A-HJKSTfhl]/g, '')
+    // eslint-disable-next-line no-control-regex -- ANSI escape sequences
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '');
+  const spans = ansiToSpans(cleaned);
+  // If no ANSI was present, apply lightweight heuristics
+  // eslint-disable-next-line no-control-regex -- ANSI escape sequences
+  const hasAnsi = /\x1b\[/.test(text);
+  if (hasAnsi) {
+    return <>{spans.map((s, i) => <span key={i} style={s.style}>{s.text}</span>)}</>;
+  }
+  const lines = cleaned.split('\n');
+  return <>
+    {lines.map((line, i) => {
+      let color = '#c8c8c8';
+      if (/^\s*(error|ERR!|fatal|FAIL)/i.test(line)) color = '#f14c4c';
+      else if (/^\s*(warn|warning)/i.test(line)) color = '#f5f543';
+      else if (/^\s*(success|ok|done|built|finished|passed|installed|launched)/i.test(line)) color = '#23d18b';
+      else if (/^\s*\$|^PS [^>]+>/.test(line)) color = '#23d18b';
+      else if (/https?:\/\/\S+/.test(line)) color = '#3b8eea';
+      else if (/^\s*at\s+/.test(line)) color = '#888';
+      return <span key={i} style={{ color }}>{line}{i < lines.length - 1 ? '\n' : ''}</span>;
+    })}
+  </>;
 }
 
 function formatToolResult(name: string, args: any, result: any): string {
@@ -1398,9 +1476,20 @@ export default function Chat() {
                                           </div>
                                         )}
                                         {isCmd ? (
-                                          <div className="px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
-                                            {commandLine && <div><span style={{ color: 'var(--ok)' }}>$ </span><span style={{ color: 'var(--text)' }}>{commandLine}</span></div>}
-                                            {outputLine ? <div className={commandLine ? 'mt-1.5' : ''}>{outputLine}</div> : (!running && <div style={{ color: 'var(--text-faint)' }}>{result?.exitCode === 0 ? '(no output)' : '(completed)'}</div>)}
+                                          <div className="font-mono text-[12px] leading-[1.7] whitespace-pre-wrap break-words" style={{ background: '#0f1115', color: '#c8c8c8' }}>
+                                            {commandLine && (
+                                              <div className="px-3 py-2" style={{ borderBottom: outputLine ? '1px solid #1f242b' : 'none', background: '#12151a' }}>
+                                                <span style={{ color: '#23d18b' }}>$ </span>
+                                                <span style={{ color: '#e6edf3' }}>{commandLine}</span>
+                                              </div>
+                                            )}
+                                            {outputLine ? (
+                                              <div className="px-3 py-2 overflow-auto max-h-[320px]">
+                                                <TerminalOutput text={outputLine} />
+                                              </div>
+                                            ) : (!running && (
+                                              <div className="px-3 py-2" style={{ color: '#7d8590' }}>{result?.exitCode === 0 ? '(no output)' : '(completed)'}</div>
+                                            ))}
                                           </div>
                                         ) : a.name === 'write_file' ? (
                                           typeof args?.content === 'string' && args.content.length > 0 ? (
@@ -1900,7 +1989,7 @@ export default function Chat() {
                   {[
                     { label: 'Review', hint: 'CTRL ALT R', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h6"/></svg>, onClick: () => { setError('Review panel is not available in this build yet.'); } },
                     { label: 'Browser', hint: 'CTRL ALT B', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>, onClick: () => { setSidePanel('browser'); } },
-                    { label: 'Terminal', hint: 'CTRL ALT T', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>, onClick: () => { const p = localStorage.getItem('meldova.activeProject'); let cwd: string | null = null; try { const projects = JSON.parse(localStorage.getItem('meldova.projects') || '[]'); cwd = (Array.isArray(projects) ? projects : []).find((x:any)=>x?.id===p)?.path ?? null; } catch {} void ipc.openNativeTerminal(cwd).catch(() => {}); setActionsOpen(false); } },
+                    { label: 'Terminal', hint: 'CTRL ALT T', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>, onClick: () => { setSidePanel('terminal'); } },
                     { label: 'Open file', hint: 'CTRL ALT P', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>, onClick: () => { void addProjectFromPicker(); } },
                   ].map((item) => (
                     <button
