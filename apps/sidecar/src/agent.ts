@@ -91,45 +91,19 @@ export class AgentRunner {
     const isPlan = mode === 'plan';
     const trackTodos = isPlan;
     let todos: { id: string; title: string; status: 'pending' | 'active' | 'done' }[] = [];
-    let todoSeq = 0;
     const emitTodos = () => {
       if (todos.length > 0) this.#events.todo?.({ sessionId: session.id, items: todos.map((t) => ({ ...t })) });
     };
-    const setActiveTodo = (title: string) => {
-      if (!trackTodos) return;
+    const advanceTodo = () => {
+      if (!trackTodos || todos.length === 0) return;
       const cur = todos.find((t) => t.status === 'active');
-      if (cur && cur.title === title) { emitTodos(); return; }
       if (cur) cur.status = 'done';
-      // Reuse pending with same title if present
-      const existingPending = todos.find((t) => t.status === 'pending' && t.title === title);
-      if (existingPending) {
-        existingPending.status = 'active';
-      } else {
-        todoSeq += 1;
-        todos.push({ id: 'todo-' + todoSeq, title, status: 'active' });
-      }
-      // keep list compact
-      if (todos.length > 12) {
-        const done = todos.filter((t) => t.status === 'done');
-        const keepDone = done.slice(-6);
-        todos = [...keepDone, ...todos.filter((t) => t.status !== 'done')];
-      }
+      const next = todos.find((t) => t.status === 'pending');
+      if (next) next.status = 'active';
       emitTodos();
     };
-    const finishActiveTodo = (nextTitle?: string) => {
-      if (!trackTodos) return;
-      const cur = todos.find((t) => t.status === 'active');
-      if (cur) cur.status = 'done';
-      if (nextTitle) {
-        setActiveTodo(nextTitle);
-      } else {
-        const next = todos.find((t) => t.status === 'pending');
-        if (next) next.status = 'active';
-        emitTodos();
-      }
-    };
     const completeAllTodos = () => {
-      if (todos.length === 0) return;
+      if (!trackTodos || todos.length === 0) return;
       for (const t of todos) t.status = 'done';
       emitTodos();
     };
@@ -175,17 +149,6 @@ export class AgentRunner {
           title,
           status: clarified ? (i === 0 ? 'done' : i === 1 ? 'active' : 'pending') : (i === 0 ? 'active' : 'pending'),
         }));
-        todoSeq = todos.length;
-        emitTodos();
-      } else if (trackTodos) {
-        todos = [
-          { id: 'todo-1', title: 'Understand the request', status: 'active' },
-          { id: 'todo-2', title: 'Inspect project files', status: 'pending' },
-          { id: 'todo-3', title: 'Apply changes', status: 'pending' },
-          { id: 'todo-4', title: 'Verify results', status: 'pending' },
-          { id: 'todo-5', title: 'Report summary', status: 'pending' },
-        ];
-        todoSeq = todos.length;
         emitTodos();
       }
       this.#events.status({ sessionId: session.id, state: 'thinking', step: 0, phase: 'plan', message: 'Planning the task...' });
@@ -228,7 +191,7 @@ export class AgentRunner {
             if (editsMade > 0 && verificationRuns === 0 && !verifyNudged) {
               verifyNudged = true;
               messages.push({ role: 'assistant', content: reply });
-              if (trackTodos) setActiveTodo('Verify changes');
+  
               this.#events.status({ sessionId: session.id, state: 'thinking', step, phase: 'verify', message: 'Requesting verification before final report...' });
               messages.push({ role: 'user', content: 'Before finishing: you made code/config changes but did not run a verification command. Run a relevant check (typecheck/lint/test/build or targeted command) now, or explain clearly why verification cannot be run. Then provide the final report.' });
               continue;
@@ -236,7 +199,7 @@ export class AgentRunner {
             const unsent = reply.slice(emitted.length);
             if (unsent) this.#events.delta({ sessionId: session.id, text: unsent });
             messages.push({ role: 'assistant', content: reply });
-            if (trackTodos) { setActiveTodo('Report summary'); completeAllTodos(); }
+            if (trackTodos) completeAllTodos();
             this.#events.status({ sessionId: session.id, state: 'done', step, phase: 'report', message: 'Done' });
             this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'stop' });
           } else {
@@ -251,19 +214,6 @@ export class AgentRunner {
         const requiresApproval = needsApproval(tool.name, mode);
         const phase = phaseForTool(tool.name);
         const summary = summarizeTool(tool.name, tool.args);
-        const todoTitle = (() => {
-          const p = typeof (tool.args as any)?.path === 'string' ? String((tool.args as any).path).replace(/\\/g,'/') : '';
-          const base = p ? (p.split('/').filter(Boolean).pop() || p) : '';
-          if (tool.name === 'read_file') return base ? `Read ${base}` : 'Read file';
-          if (tool.name === 'list_dir') return base ? `Inspect ${base}` : 'Inspect project files';
-          if (tool.name === 'search') return 'Search codebase';
-          if (tool.name === 'edit_file') return base ? `Edit ${base}` : 'Edit file';
-          if (tool.name === 'write_file') return base ? `Write ${base}` : 'Write file';
-          if (tool.name === 'run_command') return 'Run verification/command';
-          if (tool.name === 'fetch_url') return 'Fetch reference';
-          return summary;
-        })();
-        if (trackTodos) setActiveTodo(todoTitle);
         this.#events.status({ sessionId: session.id, state: requiresApproval ? 'waiting_approval' : 'tool', step, phase, message: summary, detail: tool.name });
         this.#events.toolRequest({
           sessionId: session.id,
@@ -291,26 +241,14 @@ export class AgentRunner {
           : '';
         const nextHint = phase === 'edit' ? ' State what changed and verify next.' : phase === 'inspect' ? ' State what you learned and the next step.' : ' State the result and next step.';
         messages.push({ role: 'user', content: 'Tool ' + tool.name + ' (' + toolCallId + ') ' + (result.approved ? 'approved' : 'denied') + '.\n' + toolText + '\nContinue.' + nextHint + ' If complete, reply with a normal final report (no tool block).' + verifyHint });
-        if (trackTodos) {
-          if (result.error || !result.approved) {
-            // keep active item visible but mark progress by moving to a recovery step
-            setActiveTodo('Review tool error and continue');
-          } else {
-            const nextTitle = (editsMade > 0 && verificationRuns === 0) ? 'Verify changes' : 'Continue implementation';
-            finishActiveTodo(nextTitle);
-          }
-        }
+        if (trackTodos && result.approved && !result.error) advanceTodo();
       }
 
       if (session.cancelled) {
-        if (trackTodos) {
-          const cur = todos.find((x) => x.status === 'active');
-          if (cur) cur.title = cur.title + ' (stopped)';
-          emitTodos();
-        }
+
         this.#events.finish({ sessionId: session.id, conversationId, cancelled: true, finishReason: 'cancelled' });
       } else {
-        if (trackTodos) { setActiveTodo('Stopped at step limit'); }
+        if (trackTodos) completeAllTodos();
         this.#events.status({ sessionId: session.id, state: 'error', step: maxSteps, phase: 'report', message: 'Stopped at max steps' });
         this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'max_steps' });
       }

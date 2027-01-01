@@ -546,8 +546,6 @@ export default function Chat() {
   const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
   const [pendingTool, setPendingTool] = useState<any | null>(null);
   const [agentStatus, setAgentStatus] = useState<string>('');
-  const [agentPhase, setAgentPhase] = useState<string>('');
-  const [agentPhaseSteps, setAgentPhaseSteps] = useState<{ phase: string; message: string; at: number }[]>([]);
   const [todoItems, setTodoItems] = useState<{ id: string; title: string; status: 'pending' | 'active' | 'done' }[]>([]);
   const [todoOpen, setTodoOpen] = useState(true);
   const [planQuestions, setPlanQuestions] = useState<{ sessionId: string; questionId: string; questions: { id: string; question: string; options: string[] }[] } | null>(null);
@@ -755,13 +753,7 @@ export default function Chat() {
         }
       } else if (event.type === 'status') {
         const msg = event.message || event.state || '';
-        const phase = String((event as any).phase || event.state || '');
         setAgentStatus(msg);
-        setAgentPhase(phase);
-        setAgentPhaseSteps((prev) => {
-          const next = [...prev, { phase, message: msg, at: Date.now() }];
-          return next.slice(-40);
-        });
       } else if (event.type === 'tool_request') {
         const req = {
           sessionId: event.sessionId,
@@ -873,11 +865,9 @@ export default function Chat() {
         setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
         setPlanQuestions(null);
-        setAgentPhase(event.cancelled ? 'cancelled' : 'report');
+
         window.setTimeout(() => {
           try { updateProjectMemoryFromRun(activeProjectPathRef.current, lastPromptRef.current, stateRef.current.messages); } catch {}
-          setAgentPhaseSteps([]);
-          setAgentPhase('');
         }, 300);
         setSend({ kind: 'idle' });
         void refreshConversations();
@@ -888,7 +878,7 @@ export default function Chat() {
         setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
         setPlanQuestions(null);
-        setAgentPhase('error');
+
         window.setTimeout(() => {
           try { updateProjectMemoryFromRun(activeProjectPathRef.current, lastPromptRef.current, stateRef.current.messages, event.message); } catch {}
         }, 300);
@@ -1026,7 +1016,7 @@ export default function Chat() {
     if (!node) return;
     const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 160;
     if (nearBottom) node.scrollTop = node.scrollHeight;
-  }, [state.messages]);
+  }, [state.messages, todoItems]);
 
   const openConversation = useCallback(async (id: string) => {
     try {
@@ -1173,8 +1163,6 @@ export default function Chat() {
           editedPathsRef.current = new Set();
           setTodoItems([]);
           setTodoOpen(true);
-          setAgentPhase('plan');
-          setAgentPhaseSteps([{ phase: 'plan', message: 'Starting agent...', at: Date.now() }]);
           setTodoItems([]);
           setPlanQuestions(null);
           setQuestionAnswers({});
@@ -1601,6 +1589,54 @@ export default function Chat() {
                   </div>
                 );
               })}
+
+              {chatMode === 'plan' && todoItems.length > 0 && (() => {
+                const total = todoItems.length;
+                const doneCount = todoItems.filter((t) => t.status === 'done').length;
+                const allDone = total > 0 && doneCount === total;
+                return (
+                  <div className="mt-4 overflow-hidden rounded-[14px] border" style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--bg-panel) 92%, transparent)' }}>
+                    <button
+                      type="button"
+                      onClick={() => setTodoOpen((v) => !v)}
+                      className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
+                    >
+                      <span className="text-[12px] font-semibold" style={{ color: 'var(--text)' }}>Plan</span>
+                      <span className="text-[11px] tabular-nums" style={{ color: allDone ? 'var(--ok)' : 'var(--text-faint)' }}>{doneCount}/{total}</span>
+                      <span className="ml-auto truncate text-[11px]" style={{ color: allDone ? 'var(--ok)' : 'var(--text-muted)' }}>
+                        {allDone ? 'Done' : 'In progress'}
+                      </span>
+                      <svg className={cn('shrink-0 transition-transform', todoOpen ? 'rotate-180' : '')} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{ color: 'var(--text-faint)' }}><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    {todoOpen && (
+                      <div className="border-t px-3 py-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <ol className="flex flex-col">
+                          {todoItems.map((item) => {
+                            const done = item.status === 'done';
+                            const active = item.status === 'active';
+                            return (
+                              <li key={item.id} className="flex items-center gap-2 py-1.5 text-[12px]">
+                                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                                  {done ? (
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--ok)' }} aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m9 12 2 2 4-5"/></svg>
+                                  ) : active ? (
+                                    <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
+                                  ) : (
+                                    <span className="inline-block h-3.5 w-3.5 rounded-full border" style={{ borderColor: 'var(--border-strong)' }} />
+                                  )}
+                                </span>
+                                <span className={cn('min-w-0 truncate', done && 'line-through')} style={{ color: done ? 'var(--text-faint)' : active ? 'var(--text)' : 'var(--text-muted)' }}>
+                                  {item.title}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -2062,117 +2098,6 @@ export default function Chat() {
             </div>
           </div>
         )}
-
-        {chatMode === 'plan' && (todoItems.length > 0 || agentPhaseSteps.length > 0 || agentStatus) && (() => {
-          const total = todoItems.length;
-          const doneCount = todoItems.filter((t) => t.status === 'done').length;
-          const allDone = total > 0 && doneCount === total;
-          const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
-          const cur = (agentPhase || '').toLowerCase();
-          const running = !allDone && (streaming || send.kind === 'sending' || (cur !== '' && cur !== 'report' && cur !== 'error' && cur !== 'cancelled'));
-          const activeItem = todoItems.find((t) => t.status === 'active');
-          return (
-            <div className="px-4 pb-2">
-              <div
-                className="mx-auto max-w-[820px] overflow-hidden rounded-[18px] border"
-                style={{
-                  borderColor: allDone ? 'color-mix(in srgb, var(--ok) 35%, var(--border-subtle))' : 'var(--border-subtle)',
-                  background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 96%, transparent), color-mix(in srgb, var(--bg-panel) 78%, transparent))',
-                  boxShadow: 'var(--shadow-md)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setTodoOpen((v) => !v)}
-                  className="flex w-full items-center gap-3 px-4 pb-3 pt-3.5 text-left"
-                >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M9 6h11M9 12h11M9 18h11" />
-                      <path d="m3.5 6 1.2 1.2L6.8 5" />
-                      <path d="m3.5 12 1.2 1.2 2.1-2.2" />
-                      <path d="m3.5 18 1.2 1.2 2.1-2.2" />
-                    </svg>
-                  </span>
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="text-[13px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--text)' }}>Todo plan</span>
-                    {total > 0 && (
-                      <span className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium tabular-nums" style={{ background: 'var(--bg-hover)', color: allDone ? 'var(--ok)' : 'var(--text-muted)' }}>{doneCount}/{total}</span>
-                    )}
-                  </div>
-                  <span className="flex min-w-0 shrink items-center gap-1.5 text-[11.5px]" style={{ color: allDone ? 'var(--ok)' : 'var(--text-muted)' }}>
-                    {running && <span className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />}
-                    <span className="truncate">{allDone ? 'Plan complete' : (activeItem?.title || agentStatus || 'Working...')}</span>
-                  </span>
-                  <svg className={cn('shrink-0 transition-transform', todoOpen ? 'rotate-180' : '')} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{ color: 'var(--text-faint)' }}><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-                {total > 0 && (
-                  <div className="h-[3px] w-full" style={{ background: 'var(--border-subtle)' }} aria-hidden="true">
-                    <div className="h-full rounded-r-full transition-all duration-500 ease-out" style={{ width: `${pct}%`, background: 'linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--ok)))' }} />
-                  </div>
-                )}
-                {todoOpen && (
-                  <ol className="flex flex-col gap-0.5 px-2.5 py-2.5">
-                    {total === 0 ? (
-                      <li className="flex items-center gap-3 rounded-[11px] px-2.5 py-2">
-                        <span className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.75px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
-                        <span className="min-w-0 flex-1 truncate text-[12.5px] leading-5" style={{ color: 'var(--text-muted)' }}>{agentStatus || 'Planning the task...'}</span>
-                      </li>
-                    ) : todoItems.map((item, idx) => {
-                      const done = item.status === 'done';
-                      const active = item.status === 'active';
-                      return (
-                        <li
-                          key={item.id}
-                          className="flex items-center gap-3 rounded-[11px] px-2.5 py-2 transition-colors"
-                          style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 55%, transparent)' : 'transparent' }}
-                        >
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center">
-                            {done ? (
-                              <span className="flex h-4 w-4 items-center justify-center rounded-full" style={{ background: 'var(--ok)' }}>
-                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7" /></svg>
-                              </span>
-                            ) : active ? (
-                              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.75px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
-                            ) : (
-                              <span className="inline-block h-3.5 w-3.5 rounded-full border" style={{ borderColor: 'var(--border-strong)' }} />
-                            )}
-                          </span>
-                          <span
-                            className={cn('min-w-0 flex-1 truncate text-[12.5px] leading-5', active && 'font-medium')}
-                            style={{ color: done ? 'var(--text-faint)' : active ? 'var(--text)' : 'var(--text-muted)', textDecoration: done ? 'line-through' : 'none' }}
-                          >
-                            {item.title}
-                          </span>
-                          {active && (
-                            <span className="shrink-0 text-[9.5px] font-semibold uppercase tracking-[0.09em]" style={{ color: 'var(--accent)' }}>In progress</span>
-                          )}
-                          <span className="hidden shrink-0 font-mono text-[10.5px] tabular-nums sm:block" style={{ color: 'var(--text-faint)' }}>{String(idx + 1).padStart(2, '0')}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                )}
-                {agentPhaseSteps.length > 0 && (
-                  <details className="group border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2 text-[11px] [&::-webkit-details-marker]:hidden" style={{ color: 'var(--text-faint)' }}>
-                      <span>Activity log</span>
-                      <svg className="shrink-0 transition-transform group-open:rotate-180" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                    </summary>
-                    <div className="max-h-24 overflow-auto px-4 pb-2.5 font-mono text-[11px] leading-[1.75]">
-                      {agentPhaseSteps.slice(-6).map((s, i) => (
-                        <div key={i} className="flex items-baseline gap-2.5">
-                          <span className="shrink-0 tabular-nums" style={{ color: 'var(--text-faint)' }}>{new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-                          <span className="min-w-0 truncate" style={{ color: 'var(--text-muted)' }}>{s.message}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                )}
-              </div>
-            </div>
-          );
-        })()}
 
         {pendingTool && (
           <div className="px-4 pb-2">
