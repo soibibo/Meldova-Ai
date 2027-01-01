@@ -119,6 +119,9 @@ const handshake: Handler = (raw) => {
         if (pending) pending.text += params.text;
         transport?.notify(StreamNotifications.DELTA, params);
       },
+      reasoningDelta: (params) => {
+        transport?.notify(StreamNotifications.REASONING_DELTA, params);
+      },
       finish: (params) => {
         persistAssistant(params.streamId, params.cancelled);
         transport?.notify(StreamNotifications.FINISH, params);
@@ -138,6 +141,9 @@ const handshake: Handler = (raw) => {
         const pending = turnText.get(params.sessionId);
         if (pending) pending.text += params.text;
         transport?.notify(AgentNotifications.DELTA, params);
+      },
+      reasoningDelta: (params) => {
+        transport?.notify(AgentNotifications.REASONING_DELTA, params);
       },
       toolRequest: (params) => transport?.notify(AgentNotifications.TOOL_REQUEST, params),
       toolDone: (params) => transport?.notify(AgentNotifications.TOOL_DONE, params),

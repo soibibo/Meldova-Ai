@@ -20,6 +20,7 @@ import type {
   StreamDeltaParams,
   StreamErrorParams,
   StreamFinishParams,
+  StreamReasoningDeltaParams,
 } from '@meldova/shared';
 
 /**
@@ -45,6 +46,7 @@ const MAX_CONCURRENT = 4;
 
 export interface StreamEvents {
   delta(params: StreamDeltaParams): void;
+  reasoningDelta(params: StreamReasoningDeltaParams): void;
   finish(params: StreamFinishParams): void;
   error(params: StreamErrorParams): void;
 }
@@ -165,12 +167,37 @@ export class StreamRegistry {
         lastFlush = now;
       };
 
+      const reasoningTask = (async () => {
+        if (!handle?.reasoning) return;
+        let rbuf = '';
+        let rlast = Date.now();
+        const rflush = (force: boolean) => {
+          if (!rbuf) return;
+          const now = Date.now();
+          if (!force && now - rlast < (this.#options.batchMs ?? BATCH_MS)) return;
+          this.#emitReasoningDelta(stream, rbuf);
+          rbuf = '';
+          rlast = now;
+        };
+        try {
+          for await (const d of handle.reasoning) {
+            if (stream.cancelled) break;
+            rbuf += d;
+            rflush(false);
+          }
+          rflush(true);
+        } catch {
+          // reasoning stream errors must not kill the main text stream
+        }
+      })();
+
       for await (const delta of handle.text) {
         if (stream.cancelled) break;
         buffer += delta;
         flush(false);
       }
       flush(true);
+      await reasoningTask;
 
       const result = await handle.result();
       this.#settle(stream, {
@@ -196,6 +223,14 @@ export class StreamRegistry {
       this.#options.events.delta({ streamId: stream.id, text });
     } catch (err) {
       log.error('delta emission failed', errorFields(err));
+    }
+  }
+
+  #emitReasoningDelta(stream: ActiveStream, text: string): void {
+    try {
+      this.#options.events.reasoningDelta({ streamId: stream.id, text });
+    } catch (err) {
+      log.error('reasoning delta emission failed', errorFields(err));
     }
   }
 

@@ -221,8 +221,70 @@ export class SdkAdapter implements ProviderAdapter {
       maxRetries: 0,
     });
 
+    const toAsync = (src: any): AsyncIterable<string> => ({
+      async *[Symbol.asyncIterator]() {
+        if (!src) return;
+        for await (const part of src) {
+          if (typeof part === 'string') { yield part; continue; }
+          const t = (part?.type || '').toString();
+          if (t === 'text-delta' || t === 'text') {
+            const delta = part.textDelta ?? part.text ?? part.delta ?? '';
+            if (typeof delta === 'string' && delta) yield delta;
+          }
+        }
+      },
+    });
+
+    const splitFull = (full: any): { text: AsyncIterable<string>; reasoning: AsyncIterable<string> } => {
+      const textQ: string[] = [];
+      const reasonQ: string[] = [];
+      let done = false;
+      let err: any = null;
+      const waiters = new Set<() => void>();
+      const wake = () => { for (const w of waiters) w(); waiters.clear(); };
+      const push = (q: string[], v: string) => { if (v) { q.push(v); wake(); } };
+
+      (async () => {
+        try {
+          for await (const part of full as any) {
+            const t = (part?.type || '').toString();
+            if (t === 'text-delta' || t === 'text') {
+              const delta = (part as any).textDelta ?? (part as any).text ?? (part as any).delta ?? '';
+              if (typeof delta === 'string') push(textQ, delta);
+            } else if (t === 'reasoning-delta' || t === 'reasoning' || t === 'reasoning-start' || t === 'reasoning-end') {
+              const delta = (part as any).textDelta ?? (part as any).text ?? (part as any).delta ?? (part as any).reasoning ?? '';
+              if (typeof delta === 'string') push(reasonQ, delta);
+            }
+          }
+        } catch (e) {
+          err = e;
+        } finally {
+          done = true;
+          wake();
+        }
+      })();
+
+      const mk = (q: string[]): AsyncIterable<string> => ({
+        async *[Symbol.asyncIterator]() {
+          for (;;) {
+            if (q.length > 0) { yield q.shift() as string; continue; }
+            if (err) throw err;
+            if (done) return;
+            await new Promise<void>((r) => { waiters.add(r); });
+          }
+        },
+      });
+
+      return { text: mk(textQ), reasoning: mk(reasonQ) };
+    };
+
+    const anyResult = result as any;
+    const full = anyResult.fullStream;
+    const split = full ? splitFull(full) : null;
+
     return {
-      text: result.textStream,
+      text: split ? split.text : (anyResult.textStream ?? toAsync(anyResult.textStream)),
+      reasoning: split ? split.reasoning : (anyResult.reasoningText ? toAsync(anyResult.reasoningText) : undefined),
       result: async (): Promise<StreamFinish> => {
         // The SDK exposes these as PromiseLike; settle each independently so a
         // failure in one does not lose the other.
@@ -240,7 +302,13 @@ export class SdkAdapter implements ProviderAdapter {
             : null,
         };
       },
-      close: async () => undefined,
+      close: async () => {
+        try {
+          (result as any).consumeStream?.();
+        } catch {
+          // ignore
+        }
+      },
     };
   }
 }

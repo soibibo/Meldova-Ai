@@ -30,6 +30,10 @@ export interface ChatMessage {
   content: string;
   attachments?: ChatAttachment[];
   activities?: ChatActivity[];
+  /** Model reasoning/thought text (when provided by provider). */
+  reasoning?: string;
+  reasoningStartedAt?: number;
+  reasoningEndedAt?: number;
   /** True while deltas are still arriving for this message. */
   streaming: boolean;
   /** Set when the turn that produced it failed. */
@@ -58,6 +62,7 @@ export type ChatAction =
   | { type: 'started'; streamId: string; assistantId: string }
   | { type: 'bind'; streamId: string }
   | { type: 'delta'; streamId: string; text: string }
+  | { type: 'reasoning_delta'; streamId: string; text: string }
   | { type: 'activity-add'; streamId: string; activity: ChatActivity }
   | { type: 'activity-update'; streamId: string; id: string; patch: Partial<ChatActivity> }
   | { type: 'finish'; streamId: string; cancelled: boolean; finishReason?: string | null; usage?: { inputTokens?: number | null; outputTokens?: number | null } | null }
@@ -129,7 +134,31 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (!canAcceptStream(state, action.streamId)) return state;
 
       const updated = [...state.messages];
-      updated[index] = { ...target, content: target.content + action.text };
+      updated[index] = {
+        ...target,
+        content: target.content + action.text,
+        reasoningEndedAt: target.reasoning && !target.reasoningEndedAt ? Date.now() : target.reasoningEndedAt,
+      };
+      return {
+        ...state,
+        activeStreamId: state.activeStreamId === 'pending' || state.activeStreamId === null ? action.streamId : state.activeStreamId,
+        messages: updated,
+      };
+    }
+
+    case 'reasoning_delta': {
+      const index = streamingIndex(state);
+      if (index === -1) return state;
+      const target = state.messages[index];
+      if (!target) return state;
+      if (!canAcceptStream(state, action.streamId)) return state;
+
+      const updated = [...state.messages];
+      updated[index] = {
+        ...target,
+        reasoning: (target.reasoning || '') + action.text,
+        reasoningStartedAt: target.reasoningStartedAt ?? Date.now(),
+      };
       return {
         ...state,
         activeStreamId: state.activeStreamId === 'pending' || state.activeStreamId === null ? action.streamId : state.activeStreamId,
@@ -176,10 +205,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...target,
           streaming: false,
           cancelled: false,
+          reasoningEndedAt: target.reasoning && !target.reasoningEndedAt ? Date.now() : target.reasoningEndedAt,
           error: { code: 'empty_response', message: `No response received from the model${reason}. Check the selected model name, provider base URL, and API key (Settings -> Providers -> Test connection).`, retryAfterMs: null },
         };
       } else {
-        updated[index] = { ...target, streaming: false, cancelled: action.cancelled };
+        updated[index] = { ...target, streaming: false, cancelled: action.cancelled, reasoningEndedAt: target.reasoning && !target.reasoningEndedAt ? Date.now() : target.reasoningEndedAt };
       }
       const inTok = Math.max(0, Number(action.usage?.inputTokens ?? 0) || 0);
       const outTok = Math.max(0, Number(action.usage?.outputTokens ?? 0) || 0);

@@ -164,6 +164,7 @@ export const SidecarMethods = {
  */
 export const StreamNotifications = {
   DELTA: 'stream.delta',
+  REASONING_DELTA: 'stream.reasoning_delta',
   TOOL: 'stream.tool',
   FINISH: 'stream.finish',
   ERROR: 'stream.error',
@@ -172,6 +173,7 @@ export const StreamNotifications = {
 export const AgentNotifications = {
   STATUS: 'agent.status',
   DELTA: 'agent.delta',
+  REASONING_DELTA: 'agent.reasoning_delta',
   TOOL_REQUEST: 'agent.tool_request',
   TOOL_DONE: 'agent.tool_done',
   FINISH: 'agent.finish',
@@ -253,6 +255,12 @@ export const StreamDeltaParams = z.object({
   text: z.string(),
 });
 export type StreamDeltaParams = z.infer<typeof StreamDeltaParams>;
+
+export const StreamReasoningDeltaParams = z.object({
+  streamId: z.string(),
+  text: z.string(),
+});
+export type StreamReasoningDeltaParams = z.infer<typeof StreamReasoningDeltaParams>;
 
 export const StreamFinishParams = z.object({
   streamId: z.string(),
@@ -337,11 +345,22 @@ export const AgentDeltaParams = z.object({
 });
 export type AgentDeltaParams = z.infer<typeof AgentDeltaParams>;
 
+export const AgentReasoningDeltaParams = z.object({
+  sessionId: z.string(),
+  text: z.string(),
+});
+export type AgentReasoningDeltaParams = z.infer<typeof AgentReasoningDeltaParams>;
+
+export const AgentPhase = z.enum(['plan', 'inspect', 'edit', 'verify', 'report', 'thinking', 'tool', 'error']);
+export type AgentPhase = z.infer<typeof AgentPhase>;
+
 export const AgentStatusParams = z.object({
   sessionId: z.string(),
   state: z.enum(['thinking', 'tool', 'waiting_approval', 'done', 'error', 'cancelled']),
   message: z.string().optional(),
   step: z.number().int().nonnegative().optional(),
+  phase: AgentPhase.optional(),
+  detail: z.string().max(4000).optional(),
 });
 export type AgentStatusParams = z.infer<typeof AgentStatusParams>;
 

@@ -140,6 +140,7 @@ export interface ChatStarted {
 /** Frames the shell forwards from the sidecar to the window. */
 export type StreamEvent =
   | { type: 'delta'; streamId: string; text: string }
+  | { type: 'reasoning_delta'; streamId: string; text: string }
   | {
       type: 'finish';
       streamId: string;
@@ -151,6 +152,7 @@ export type StreamEvent =
 
 const StreamEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('delta'), streamId: z.string(), text: z.string() }),
+  z.object({ type: z.literal('reasoning_delta'), streamId: z.string(), text: z.string() }),
   z.object({
     type: z.literal('finish'),
     streamId: z.string(),
@@ -637,8 +639,9 @@ export type { LogLevel };
 
 
 export type AgentEvent =
-  | { type: 'status'; sessionId: string; state: string; message?: string; step?: number }
+  | { type: 'status'; sessionId: string; state: string; message?: string; step?: number; phase?: string; detail?: string }
   | { type: 'delta'; sessionId: string; text: string }
+  | { type: 'reasoning_delta'; sessionId: string; text: string }
   | { type: 'tool_request'; sessionId: string; toolCallId: string; name: string; args: Record<string, unknown>; summary: string; requiresApproval: boolean }
   | { type: 'tool_done'; sessionId: string; toolCallId: string; name: string; approved: boolean; ok: boolean }
   | { type: 'finish'; sessionId: string; conversationId: string; cancelled: boolean; finishReason: string | null }

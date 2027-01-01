@@ -8,6 +8,7 @@ const log = createLogger({ component: 'agent' });
 export interface AgentEvents {
   status: (p: any) => void;
   delta: (p: { sessionId: string; text: string }) => void;
+  reasoningDelta?: (p: { sessionId: string; text: string }) => void;
   toolRequest: (p: AgentToolRequestParams) => void;
   toolDone: (p: any) => void;
   finish: (p: { sessionId: string; conversationId: string; cancelled: boolean; finishReason: string | null }) => void;
@@ -75,18 +76,30 @@ export class AgentRunner {
       { role: 'user', content: system + "\n\nUser request:\n" + params.prompt },
     ];
 
+    const phaseForTool = (name: string): 'inspect' | 'edit' | 'verify' | 'tool' => {
+      if (name === 'read_file' || name === 'list_dir' || name === 'search' || name === 'fetch_url') return 'inspect';
+      if (name === 'edit_file' || name === 'write_file') return 'edit';
+      if (name === 'run_command') return 'verify';
+      return 'tool';
+    };
+
+    let editsMade = 0;
+    let verificationRuns = 0;
+    let verifyNudged = false;
+
     try {
+      this.#events.status({ sessionId: session.id, state: 'thinking', step: 0, phase: 'plan', message: 'Planning the task...' });
       for (let step = 0; step < maxSteps; step++) {
         if (session.cancelled) break;
-        this.#events.status({ sessionId: session.id, state: 'thinking', step, message: `Step ${step + 1}` });
+        this.#events.status({ sessionId: session.id, state: 'thinking', step, phase: step === 0 ? 'plan' : 'thinking', message: step === 0 ? 'Planning and inspecting...' : `Working (step ${step + 1})...` });
 
-        let { text: reply, emitted } = await this.#complete(adapter, model, messages, params.reasoning, session);
+        let { text: reply, emitted } = await this.#completeWithRetry(adapter, model, messages, params.reasoning, session, step);
         if (session.cancelled) break;
 
         // Some models/router routes return empty stop; retry once with a nudge.
         if (!reply.trim()) {
-          this.#events.status({ sessionId: session.id, state: 'thinking', step, message: 'Retrying empty response...' });
-          const retry = await this.#complete(adapter, model, [...messages, { role: 'user' as const, content: 'Continue. Reply with the next action or answer. If you need to inspect the project, use a tool call.' }], params.reasoning, session);
+          this.#events.status({ sessionId: session.id, state: 'thinking', step, phase: 'thinking', message: 'Retrying empty response...' });
+          const retry = await this.#completeWithRetry(adapter, model, [...messages, { role: 'user' as const, content: 'Continue. Reply with the next action or answer. If you need to inspect the project, use a tool call.' }], params.reasoning, session, step);
           reply = retry.text;
           emitted = retry.emitted;
           if (session.cancelled) break;
@@ -104,7 +117,7 @@ export class AgentRunner {
             const malformedAttempts = (messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('TOOL_PARSE_ERROR')).length);
             messages.push({ role: 'assistant', content: reply });
             if (malformedAttempts < 2) {
-              this.#events.status({ sessionId: session.id, state: 'thinking', step, message: 'Retrying malformed tool call...' });
+              this.#events.status({ sessionId: session.id, state: 'thinking', step, phase: 'thinking', message: 'Retrying malformed tool call...' });
               messages.push({ role: 'user', content: 'TOOL_PARSE_ERROR: Your tool call could not be parsed. Reply with EXACTLY one valid tool block and nothing else. Use this format:\n```tool\n{"name":"TOOL_NAME","args":{...}}\n```' });
               continue;
             }
@@ -112,9 +125,17 @@ export class AgentRunner {
             return;
           }
           if (reply.trim()) {
+            if (editsMade > 0 && verificationRuns === 0 && !verifyNudged) {
+              verifyNudged = true;
+              messages.push({ role: 'assistant', content: reply });
+              this.#events.status({ sessionId: session.id, state: 'thinking', step, phase: 'verify', message: 'Requesting verification before final report...' });
+              messages.push({ role: 'user', content: 'Before finishing: you made code/config changes but did not run a verification command. Run a relevant check (typecheck/lint/test/build or targeted command) now, or explain clearly why verification cannot be run. Then provide the final report.' });
+              continue;
+            }
             const unsent = reply.slice(emitted.length);
             if (unsent) this.#events.delta({ sessionId: session.id, text: unsent });
             messages.push({ role: 'assistant', content: reply });
+            this.#events.status({ sessionId: session.id, state: 'done', step, phase: 'report', message: 'Done' });
             this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'stop' });
           } else {
             this.#events.error({ sessionId: session.id, code: 'empty_response', message: 'Model returned an empty response (finish: stop). Try a different model or resend.' });
@@ -126,13 +147,15 @@ export class AgentRunner {
 
         const toolCallId = randomUUID();
         const requiresApproval = needsApproval(tool.name, mode);
-        this.#events.status({ sessionId: session.id, state: requiresApproval ? 'waiting_approval' : 'tool', step, message: `Tool: ${tool.name}` });
+        const phase = phaseForTool(tool.name);
+        const summary = summarizeTool(tool.name, tool.args);
+        this.#events.status({ sessionId: session.id, state: requiresApproval ? 'waiting_approval' : 'tool', step, phase, message: summary, detail: tool.name });
         this.#events.toolRequest({
           sessionId: session.id,
           toolCallId,
           name: tool.name as any,
           args: tool.args,
-          summary: summarizeTool(tool.name, tool.args),
+          summary,
           requiresApproval,
         });
 
@@ -140,15 +163,25 @@ export class AgentRunner {
         if (session.cancelled) break;
         this.#events.toolDone({ sessionId: session.id, toolCallId, name: tool.name, approved: result.approved, ok: !result.error });
 
+        if (!result.error && result.approved) {
+          if (tool.name === 'edit_file' || tool.name === 'write_file') editsMade += 1;
+          if (tool.name === 'run_command') verificationRuns += 1;
+        }
+
         const toolText = result.error
           ? `TOOL_ERROR: ${result.error}`
           : `TOOL_RESULT: ${JSON.stringify(result.result ?? null)}`;
-        messages.push({ role: 'user', content: `Tool ${tool.name} (${toolCallId}) ${result.approved ? 'approved' : 'denied'}.\n${toolText}\nContinue. If the task is complete, reply with a normal message (no tool block).` });
+        const verifyHint = (editsMade > 0 && verificationRuns === 0)
+          ? ' Remember: after changes, run a relevant verification command before final report.'
+          : '';
+        const nextHint = phase === 'edit' ? ' State what changed and verify next.' : phase === 'inspect' ? ' State what you learned and the next step.' : ' State the result and next step.';
+        messages.push({ role: 'user', content: 'Tool ' + tool.name + ' (' + toolCallId + ') ' + (result.approved ? 'approved' : 'denied') + '.\n' + toolText + '\nContinue.' + nextHint + ' If complete, reply with a normal final report (no tool block).' + verifyHint });
       }
 
       if (session.cancelled) {
         this.#events.finish({ sessionId: session.id, conversationId, cancelled: true, finishReason: 'cancelled' });
       } else {
+        this.#events.status({ sessionId: session.id, state: 'error', step: maxSteps, phase: 'report', message: 'Stopped at max steps' });
         this.#events.finish({ sessionId: session.id, conversationId, cancelled: false, finishReason: 'max_steps' });
       }
     } catch (err) {
@@ -163,65 +196,112 @@ export class AgentRunner {
     }
   }
 
-  async #complete(adapter: ProviderAdapter, model: string, messages: ChatMessage[], reasoning: AgentStartParams['reasoning'], session: Session): Promise<{ text: string; emitted: string }> {
-    const controller = new AbortController();
-    if (session.cancelled) controller.abort(new Error('cancelled'));
-    const handle = await adapter.stream({ model, messages, signal: controller.signal, reasoning });
-    const fence = '```tool';
-    let text = '';
-    let emitted = 0;
+  async #completeWithRetry(adapter: ProviderAdapter, model: string, messages: ChatMessage[], reasoning: AgentStartParams['reasoning'], session: Session, step: number): Promise<{ text: string; emitted: string }> {
+    return this.#complete(adapter, model, messages, reasoning, session, step);
+  }
 
-    const findToolStart = (s: string): number => {
-      const lower = s.toLowerCase();
-      const idxs: number[] = [];
-      const fenceIdx = lower.indexOf(fence);
-      if (fenceIdx !== -1) idxs.push(fenceIdx);
-      // DSML / XML-like tool markup
-      const dsmlIdx = lower.search(/<\s*[|｜]\s*dsml\s*[|｜]\s*(invoke|calls)|[|｜]\s*dsml\s*[|｜]\s*(invoke|calls)|<\s*invoke\b/);
-      if (dsmlIdx !== -1) idxs.push(dsmlIdx);
-      // Raw JSON tool call (best-effort)
-      const jsonIdx = lower.search(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(args|arguments|parameters|input)"/);
-      if (jsonIdx !== -1) idxs.push(jsonIdx);
-      return idxs.length ? Math.min(...idxs) : -1;
-    };
+  async #complete(adapter: ProviderAdapter, model: string, messages: ChatMessage[], reasoning: AgentStartParams['reasoning'], session: Session, step = 0): Promise<{ text: string; emitted: string }> {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (session.cancelled) throw new Error('cancelled');
+      const controller = new AbortController();
+      if (session.cancelled) controller.abort(new Error('cancelled'));
+      const timeoutMs = 180_000;
+      const timer = setTimeout(() => {
+        try { controller.abort(new Error('Model response timed out')); } catch {}
+      }, timeoutMs);
 
-    const emitSafe = (final: boolean) => {
-      const toolIdx = findToolStart(text);
-      if (toolIdx !== -1) {
-        if (toolIdx > emitted) {
-          this.#events.delta({ sessionId: session.id, text: text.slice(emitted, toolIdx) });
-          emitted = toolIdx;
+      const fence = '```tool';
+      let text = '';
+      let emitted = 0;
+
+      const findToolStart = (s: string): number => {
+        const lower = s.toLowerCase();
+        const idxs: number[] = [];
+        const fenceIdx = lower.indexOf(fence);
+        if (fenceIdx !== -1) idxs.push(fenceIdx);
+        // DSML / XML-like tool markup
+        const dsmlIdx = lower.search(/<\s*[|｜]\s*dsml\s*[|｜]\s*(invoke|calls)|[|｜]\s*dsml\s*[|｜]\s*(invoke|calls)|<\s*invoke\b/);
+        if (dsmlIdx !== -1) idxs.push(dsmlIdx);
+        // Raw JSON tool call (best-effort)
+        const jsonIdx = lower.search(/\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(args|arguments|parameters|input)"/);
+        if (jsonIdx !== -1) idxs.push(jsonIdx);
+        return idxs.length ? Math.min(...idxs) : -1;
+      };
+
+      const emitSafe = (final: boolean) => {
+        const toolIdx = findToolStart(text);
+        if (toolIdx !== -1) {
+          if (toolIdx > emitted) {
+            this.#events.delta({ sessionId: session.id, text: text.slice(emitted, toolIdx) });
+            emitted = toolIdx;
+          }
+          return; // hold everything from tool start onward
         }
-        return; // hold everything from tool start onward
-      }
-      let hold = 0;
-      if (!final) {
-        const lower = text.toLowerCase();
-        const maxHold = Math.min(text.length, fence.length - 1);
-        for (let k = maxHold; k > 0; k--) {
-          if (fence.startsWith(lower.slice(text.length - k))) { hold = k; break; }
+        let hold = 0;
+        if (!final) {
+          const lower = text.toLowerCase();
+          const maxHold = Math.min(text.length, fence.length - 1);
+          for (let k = maxHold; k > 0; k--) {
+            if (fence.startsWith(lower.slice(text.length - k))) { hold = k; break; }
+          }
+          // Hold partial DSML/XML markers
+          const tail = lower.slice(Math.max(0, lower.length - 40));
+          const markers = ['<', '<|', '< |', '|', '｜', '| d', '| ds', '| dsm', '| dsml', '｜ d', '｜ ds', '｜ dsm', '｜ dsml', '<｜', '< ｜'];
+          for (const m of markers) { if (tail.endsWith(m)) { hold = Math.max(hold, m.length); } }
         }
-        // Hold partial DSML/XML markers
-        const tail = lower.slice(Math.max(0, lower.length - 40));
-        const markers = ['<', '<|', '< |', '|', '｜', '| d', '| ds', '| dsm', '| dsml', '｜ d', '｜ ds', '｜ dsm', '｜ dsml', '<｜', '< ｜'];
-        for (const m of markers) { if (tail.endsWith(m)) { hold = Math.max(hold, m.length); } }
-      }
-      const upto = text.length - hold;
-      if (upto > emitted) {
-        this.#events.delta({ sessionId: session.id, text: text.slice(emitted, upto) });
-        emitted = upto;
-      }
-    };
+        const upto = text.length - hold;
+        if (upto > emitted) {
+          this.#events.delta({ sessionId: session.id, text: text.slice(emitted, upto) });
+          emitted = upto;
+        }
+      };
 
-    for await (const delta of handle.text) {
-      if (session.cancelled) { controller.abort(); break; }
-      text += delta;
-      emitSafe(false);
+      try {
+        const handle = await adapter.stream({ model, messages, signal: controller.signal, reasoning });
+        try {
+          const reasoningTask = (async () => {
+            const r = (handle as any).reasoning;
+            if (!r) return;
+            try {
+              for await (const d of r as AsyncIterable<string>) {
+                if (session.cancelled) break;
+                if (typeof d === 'string' && d) this.#events.reasoningDelta?.({ sessionId: session.id, text: d });
+              }
+            } catch {
+              // ignore reasoning stream errors
+            }
+          })();
+
+          for await (const delta of handle.text) {
+            if (session.cancelled) { controller.abort(); break; }
+            text += delta;
+            emitSafe(false);
+          }
+          emitSafe(true);
+          await reasoningTask;
+          try { await handle.result(); } catch {}
+        } finally {
+          clearTimeout(timer);
+          try { await handle.close(); } catch {}
+        }
+        return { text, emitted: text.slice(0, emitted) };
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr = err;
+        if (session.cancelled) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const retryable = /timed out|timeout|terminated|network|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket|503|502|500|429|rate limit|overloaded|temporar/i.test(msg);
+        // Only retry if nothing was emitted to the user (avoid duplicated partial output)
+        if (!retryable || attempt >= 3 || emitted > 0) throw err;
+        const waitMs = attempt * 1500;
+        this.#events.status({ sessionId: session.id, state: 'thinking', step, message: `Connection issue, retrying (${attempt + 1}/3)...` });
+        await new Promise((r) => setTimeout(r, waitMs));
+        if (session.cancelled) throw err;
+        continue;
+      }
     }
-    emitSafe(true);
-    try { await handle.result(); } catch {}
-    try { await handle.close(); } catch {}
-    return { text, emitted: text.slice(0, emitted) };
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'Model request failed'));
   }
 
   #waitForTool(session: Session, toolCallId: string): Promise<{ approved: boolean; result?: unknown; error?: string }> {
@@ -242,12 +322,25 @@ export class AgentRunner {
 Project root: ${projectPath}
 Mode: ${mode}
 
-Use tools only when the user's request requires inspecting, changing, running, or verifying files/commands in the project. For greetings, general chat, or questions that do not need project access, reply normally (no tool block).
+## Operating contract (follow every task)
+1. PLAN first (before first tool call): state goal, what you will inspect, what you may change, and risks/unknowns in 3-6 short bullets.
+2. INSPECT before editing: read/search/list relevant files first. Never guess.
+3. CHANGE in small steps: prefer edit_file over full rewrites. Explain what file you are changing and why before the tool call.
+4. VERIFY before done: after code/config edits, run a relevant check (typecheck/lint/test/build/targeted command) when possible. If you cannot verify, say exactly why.
+5. REPORT at the end: include what changed (files), why, checks run + result, and any remaining risks/next step.
 
-When project work is requested:
-- Inspect before making claims or edits.
-- Use relative paths from the project root.
-- Never claim changes without a tool result.
+## Stage narration (required)
+- Keep the user informed at every stage.
+- Before each tool call, write one short line: what you are doing next and why.
+- After tool results, state what you learned and the next step.
+- Do not silently edit many files and dump only a final summary.
+
+## Tool rules
+- Use tools only when the request requires inspecting/changing/running/verifying project files/commands. For greetings/general chat, reply normally.
+- Use relative paths from project root.
+- Never claim a change without a tool result.
+- Use list_dir for directories (including "." / project root). read_file is for files only.
+- read_file before edit_file/write_file on existing files.
 
 To use a tool, reply with EXACTLY one tool block and nothing after it:
 \`\`\`tool
@@ -256,9 +349,7 @@ To use a tool, reply with EXACTLY one tool block and nothing after it:
 
 Tools: list_dir {"path":"."} | read_file {"path":"relative/file.ext"} | search {"query":"text","maxResults":50} | edit_file {"path":"file","oldString":"...","newString":"...","replaceAll":false} | write_file {"path":"file","content":"..."} | run_command {"command":"...","timeoutMs":120000,"background":false} | fetch_url {"url":"https://..."}
 
-Tool notes: use list_dir for directories (including "." / project root). read_file is for files only.
-
-After a tool result, continue until the task is complete. When done, reply normally (no tool block). On Windows use PowerShell-compatible commands.`;
+After a tool result, continue until complete. When done, reply normally (no tool block). On Windows use PowerShell-compatible commands.`;
   }
 }
 

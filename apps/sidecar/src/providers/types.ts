@@ -56,6 +56,8 @@ export interface StreamFinish {
 /** An in-flight turn. `text` yields deltas; `result` resolves at the end. */
 export interface StreamHandle {
   text: AsyncIterable<string>;
+  /** Optional reasoning/thought deltas (when model/provider exposes them). */
+  reasoning?: AsyncIterable<string>;
   result(): Promise<StreamFinish>;
   /** Release network resources. Safe to call after the stream settles. */
   close(): Promise<void>;

@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from 'react';
 import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/shared';
 import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceListFiles, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, workspaceUndo, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
-import { chatReducer, emptyChat } from '../app/chatState';
+import { chatReducer, emptyChat, type ChatMessage, type ChatActivity } from '../app/chatState';
 import { cn } from '../lib/cn';
 import { AlertIcon, CloseIcon, PlusIcon, SendIcon } from '../components/icons';
 import { MarkdownView } from '../components/Markdown';
@@ -328,6 +328,14 @@ function TerminalOutput({ text }: { text: string }) {
   </>;
 }
 
+function cleanPath(p: string): string {
+  return String(p || '')
+    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^\\\\\?\\/i, '')
+    .replace(/^\/\/\?\/unc\//i, '//')
+    .replace(/^\/\/\?\//i, '');
+}
+
 function formatToolResult(name: string, args: any, result: any): string {
   if (!result) return String(name);
   if (result.error) return String(result.error);
@@ -368,11 +376,112 @@ function formatToolResult(name: string, args: any, result: any): string {
   return String(result?.message || name);
 }
 
+type ModelOption = ModelSummary & { providerId: string; providerLabel: string };
+
+type ProjectMemory = {
+  summary: string;
+  decisions: string[];
+  knownIssues: string[];
+  lastError: string;
+  taskLedger: { goal: string; done: string[]; pending: string[]; touchedFiles: string[] };
+  updatedAt: number;
+};
+
+function projectMemoryKey(projectPath: string): string {
+  return 'meldova.projectMemory.' + encodeURIComponent(String(projectPath || '').trim().toLowerCase());
+}
+
+function loadProjectMemory(projectPath: string): ProjectMemory {
+  const empty: ProjectMemory = { summary: '', decisions: [], knownIssues: [], lastError: '', taskLedger: { goal: '', done: [], pending: [], touchedFiles: [] }, updatedAt: 0 };
+  try {
+    const raw = localStorage.getItem(projectMemoryKey(projectPath));
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    return {
+      summary: String(parsed.summary || ''),
+      decisions: Array.isArray(parsed.decisions) ? parsed.decisions.map(String).slice(-12) : [],
+      knownIssues: Array.isArray(parsed.knownIssues) ? parsed.knownIssues.map(String).slice(-12) : [],
+      lastError: String(parsed.lastError || ''),
+      taskLedger: {
+        goal: String(parsed.taskLedger?.goal || ''),
+        done: Array.isArray(parsed.taskLedger?.done) ? parsed.taskLedger.done.map(String).slice(-20) : [],
+        pending: Array.isArray(parsed.taskLedger?.pending) ? parsed.taskLedger.pending.map(String).slice(-20) : [],
+        touchedFiles: Array.isArray(parsed.taskLedger?.touchedFiles) ? parsed.taskLedger.touchedFiles.map(String).slice(-30) : [],
+      },
+      updatedAt: Number(parsed.updatedAt || 0) || 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function saveProjectMemory(projectPath: string, mem: ProjectMemory) {
+  try { localStorage.setItem(projectMemoryKey(projectPath), JSON.stringify(mem)); } catch {}
+}
+
+function renderProjectMemory(mem: ProjectMemory): string {
+  const lines: string[] = [];
+  if (mem.taskLedger.goal) lines.push('Goal: ' + mem.taskLedger.goal);
+  if (mem.taskLedger.done.length) lines.push('Done: ' + mem.taskLedger.done.slice(-6).join(' | '));
+  if (mem.taskLedger.pending.length) lines.push('Pending: ' + mem.taskLedger.pending.slice(-6).join(' | '));
+  if (mem.taskLedger.touchedFiles.length) lines.push('Touched files: ' + mem.taskLedger.touchedFiles.slice(-10).join(', '));
+  if (mem.decisions.length) lines.push('Decisions: ' + mem.decisions.slice(-5).join(' | '));
+  if (mem.knownIssues.length) lines.push('Known issues: ' + mem.knownIssues.slice(-4).join(' | '));
+  if (mem.lastError) lines.push('Last error: ' + mem.lastError);
+  if (mem.summary) lines.push('Summary: ' + mem.summary);
+  return lines.join('\n').slice(0, 4000);
+}
+
+function updateProjectMemoryFromRun(projectPath: string, prompt: string, messages: ChatMessage[], errorMsg?: string) {
+  if (!projectPath) return;
+  const mem = loadProjectMemory(projectPath);
+  const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
+  const activities = (lastAssistant?.activities || []) as ChatActivity[];
+  const touched = new Set<string>(mem.taskLedger.touchedFiles || []);
+  const done: string[] = [];
+  const issues: string[] = [...(mem.knownIssues || [])];
+
+  for (const a of activities) {
+    const args = (a.meta?.args || {}) as any;
+    const p = String(args?.path || '').trim();
+    if (p && (a.name === 'edit_file' || a.name === 'write_file' || a.name === 'read_file')) touched.add(p.replace(/\\/g, '/'));
+    if (a.status === 'done') {
+      if (a.name === 'edit_file' && p) done.push('Edited ' + p);
+      if (a.name === 'write_file' && p) done.push('Wrote ' + p);
+      if (a.name === 'run_command') done.push('Ran command');
+    }
+    if (a.status === 'error') {
+      const detail = String(a.detail || a.label || a.name || 'tool error');
+      issues.push(detail.slice(0, 180));
+    }
+  }
+
+  const reply = String(lastAssistant?.content || '').trim();
+  const summaryLine = reply ? reply.replace(/\s+/g, ' ').slice(0, 320) : mem.summary;
+  const goal = String(prompt || mem.taskLedger.goal || '').replace(/\s+/g, ' ').slice(0, 220);
+
+  const next: ProjectMemory = {
+    summary: summaryLine,
+    decisions: mem.decisions.slice(-12),
+    knownIssues: Array.from(new Set(issues.filter(Boolean))).slice(-12),
+    lastError: errorMsg ? String(errorMsg).slice(0, 300) : (lastAssistant?.error?.message ? String(lastAssistant.error.message).slice(0, 300) : ''),
+    taskLedger: {
+      goal,
+      done: Array.from(new Set([...(mem.taskLedger.done || []), ...done])).slice(-20),
+      pending: errorMsg || lastAssistant?.error ? ['Resolve last error and re-verify'] : [],
+      touchedFiles: Array.from(touched).slice(-30),
+    },
+    updatedAt: Date.now(),
+  };
+  saveProjectMemory(projectPath, next);
+}
+
 export default function Chat() {
   const [state, dispatch] = useReducer(chatReducer, emptyChat);
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [models, setModels] = useState<ModelSummary[]>([]);
+  const [models, setModels] = useState<ModelOption[]>([]);
   const [providerId, setProviderId] = useState<string>(() => readStored(LAST_PROVIDER_KEY));
   const [model, setModel] = useState<string>(() => {
     const p = readStored(LAST_PROVIDER_KEY);
@@ -386,6 +495,7 @@ export default function Chat() {
   const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
+  const [modelProviderFilter, setModelProviderFilter] = useState<string>('all');
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const projectPickerRef = useRef<HTMLDivElement>(null);
@@ -408,6 +518,13 @@ export default function Chat() {
     ta.style.height = '0px';
     ta.style.height = Math.min(180, Math.max(44, ta.scrollHeight)) + 'px';
   }, [draft]);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const activeThinking = state.messages.some((m) => m.streaming && m.reasoning && !m.reasoningEndedAt);
+    if (!activeThinking) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [state.messages]);
   const [send, setSend] = useState<SendState>({ kind: 'idle' });
   const [error, setError] = useState<string | null>(null);
   const [reasoning, setReasoning] = useState<'off' | 'low' | 'medium' | 'high' | 'max'>(() => {
@@ -426,6 +543,13 @@ export default function Chat() {
   const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
   const [pendingTool, setPendingTool] = useState<any | null>(null);
   const [agentStatus, setAgentStatus] = useState<string>('');
+  const [agentPhase, setAgentPhase] = useState<string>('');
+  const [agentPhaseSteps, setAgentPhaseSteps] = useState<{ phase: string; message: string; at: number }[]>([]);
+  const readPathsRef = useRef<Set<string>>(new Set());
+  const editedPathsRef = useRef<Set<string>>(new Set());
+  const lastPromptRef = useRef<string>('');
+  const stateRef = useRef(state);
+  useEffect(() => { stateRef.current = state; }, [state]);
   const [activeProjectPath, setActiveProjectPath] = useState('');
   const [projects, setProjects] = useState<any[]>(() => {
     try { const raw = localStorage.getItem('meldova.projects'); const p = raw ? JSON.parse(raw) : []; return Array.isArray(p) ? p : []; } catch { return []; }
@@ -554,6 +678,8 @@ export default function Chat() {
     void subscribeStream((event: StreamEvent) => {
       if (event.type === 'delta') {
         dispatch({ type: 'delta', streamId: event.streamId, text: event.text });
+      } else if (event.type === 'reasoning_delta') {
+        dispatch({ type: 'reasoning_delta', streamId: event.streamId, text: event.text });
       } else if (event.type === 'finish') {
         dispatch({ type: 'finish', streamId: event.streamId, cancelled: event.cancelled, finishReason: event.finishReason });
         streamRef.current = null;
@@ -594,8 +720,17 @@ export default function Chat() {
     void subscribeAgent((event: AgentEvent) => {
       if (event.type === 'delta') {
         dispatch({ type: 'delta', streamId: event.sessionId, text: event.text });
+      } else if (event.type === 'reasoning_delta') {
+        dispatch({ type: 'reasoning_delta', streamId: event.sessionId, text: (event as any).text || '' });
       } else if (event.type === 'status') {
-        setAgentStatus(event.message || event.state || '');
+        const msg = event.message || event.state || '';
+        const phase = String((event as any).phase || event.state || '');
+        setAgentStatus(msg);
+        setAgentPhase(phase);
+        setAgentPhaseSteps((prev) => {
+          const next = [...prev, { phase, message: msg, at: Date.now() }];
+          return next.slice(-40);
+        });
       } else if (event.type === 'tool_request') {
         const req = {
           sessionId: event.sessionId,
@@ -619,6 +754,15 @@ export default function Chat() {
             meta: { args: req.args },
           },
         });
+        const normPath = (p: string) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').trim().toLowerCase();
+        const isRiskyCommand = (cmd: string) => {
+          const c = String(cmd || '').toLowerCase();
+          return /(^|\s)(format|mkfs|diskpart)\b/.test(c)
+            || /remove-item\s+.+-recurse\s+.+-force|rm\s+-rf\s+\/($|\s)|del\s+\/f\s+\/s\s+\/q\s+[a-z]:\\/i.test(cmd)
+            || /\b(shutdown|restart-computer|stop-computer)\b/.test(c)
+            || /git\s+reset\s+--hard|git\s+clean\s+-fdx|git\s+push\s+--force/.test(c);
+        };
+
         const runTool = async (approved: boolean) => {
           if (!approved) {
             dispatch({ type: 'activity-update', streamId: req.sessionId, id: req.toolCallId, patch: { status: 'error', detail: (req.summary || req.name) + ' (denied)', endedAt: Date.now() } });
@@ -627,6 +771,26 @@ export default function Chat() {
           }
           try {
             const a = (req.args || {}) as any;
+            const targetPath = normPath(String(a.path || ''));
+
+            if (req.name === 'edit_file') {
+              if (targetPath && !readPathsRef.current.has(targetPath)) {
+                throw new Error(`Read-before-write guard: read "${String(a.path || '')}" before editing it.`);
+              }
+            }
+            if (req.name === 'write_file') {
+              if (targetPath && !readPathsRef.current.has(targetPath) && editedPathsRef.current.has(targetPath)) {
+                // repeated blind write to same path; require a read first
+                throw new Error(`Read-before-write guard: read "${String(a.path || '')}" before overwriting it again.`);
+              }
+            }
+            if (req.name === 'run_command') {
+              const cmd = String(a.command || '');
+              if (isRiskyCommand(cmd)) {
+                throw new Error('Blocked risky command. Use a safer command or run it manually.');
+              }
+            }
+
             let result: any = null;
             if (req.name === 'run_command') result = await workspaceRunCommand(activeProjectPathRef.current, String(a.command || ''), Number(a.timeoutMs || 120000), Boolean(a.background));
             else if (req.name === 'write_file') result = await workspaceWriteFile({ projectPath: activeProjectPathRef.current, path: String(a.path || ''), content: String(a.content ?? '') });
@@ -647,6 +811,13 @@ export default function Chat() {
             else if (req.name === 'list_dir') result = await workspaceListDir(activeProjectPathRef.current, String(a.path || '.'));
             else if (req.name === 'search') result = await workspaceSearch(activeProjectPathRef.current, String(a.query || ''), Number(a.maxResults || 100));
             else result = { ok: false, error: `Unknown tool: ${req.name}` };
+
+            if (req.name === 'read_file' && targetPath) readPathsRef.current.add(targetPath);
+            if ((req.name === 'write_file' || req.name === 'edit_file') && targetPath) {
+              editedPathsRef.current.add(targetPath);
+              readPathsRef.current.add(targetPath); // file is now known
+            }
+
             const detail = formatToolResult(req.name, a, result);
             dispatch({ type: 'activity-update', streamId: req.sessionId, id: req.toolCallId, patch: { status: 'done', detail, endedAt: Date.now(), meta: { args: req.args, result } } });
             await agentToolResult({ sessionId: req.sessionId, toolCallId: req.toolCallId, approved: true, result });
@@ -662,7 +833,7 @@ export default function Chat() {
           setPendingTool(req);
         }
       } else if (event.type === 'tool_done') {
-        setAgentStatus('');
+        // keep last status; next status event will update it
       } else if (event.type === 'finish') {
         dispatch({ type: 'finish', streamId: event.sessionId, cancelled: event.cancelled, finishReason: event.finishReason, usage: (event as any).usage ?? null });
         if (event.conversationId) setConversationId((prev) => prev || event.conversationId);
@@ -670,6 +841,12 @@ export default function Chat() {
         setAgentSessionId(null);
         setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
+        setAgentPhase(event.cancelled ? 'cancelled' : 'report');
+        window.setTimeout(() => {
+          try { updateProjectMemoryFromRun(activeProjectPathRef.current, lastPromptRef.current, stateRef.current.messages); } catch {}
+          setAgentPhaseSteps([]);
+          setAgentPhase('');
+        }, 300);
         setSend({ kind: 'idle' });
         void refreshConversations();
       } else if (event.type === 'error') {
@@ -678,6 +855,10 @@ export default function Chat() {
         setAgentSessionId(null);
         setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
+        setAgentPhase('error');
+        window.setTimeout(() => {
+          try { updateProjectMemoryFromRun(activeProjectPathRef.current, lastPromptRef.current, stateRef.current.messages, event.message); } catch {}
+        }, 300);
         setSend({ kind: 'idle' });
       }
     }).then((unsubscribe) => {
@@ -708,34 +889,47 @@ export default function Chat() {
       .catch((err) => setError(toIpcError(err).message));
   }, [refreshConversations]);
 
-  // Models follow the chosen provider; a failed list is not fatal, the user can
-  // still type a model id.
+  // Load models from all connected/enabled providers so the picker can search across APIs.
   useEffect(() => {
-    if (!providerId) return;
-    writeStored(LAST_PROVIDER_KEY, providerId);
+    const enabled = providers.filter((p) => p.enabled);
+    if (enabled.length === 0) { setModels([]); return; }
     let cancelled = false;
-    const providerDefault = providers.find((p) => p.id === providerId)?.defaultModel?.trim() || '';
-    ipc
-      .modelsList(providerId)
-      .then((list) => {
-        if (cancelled) return;
-        setModels(list);
-        setModel(() => {
-          const remembered = readModelForProvider(providerId);
-          if (remembered) return remembered;
-          if (providerDefault) return providerDefault;
-          return list[0]?.id ?? '';
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setModels([]);
-        setModel((current) => readModelForProvider(providerId) || providerDefault || current);
+    (async () => {
+      const results = await Promise.allSettled(enabled.map(async (p) => {
+        const list = await ipc.modelsList(p.id);
+        return list.map((m) => ({ ...m, providerId: p.id, providerLabel: p.label }));
+      }));
+      if (cancelled) return;
+      const merged: ModelOption[] = [];
+      for (const r of results) {
+        if (r.status === 'fulfilled') merged.push(...r.value);
+      }
+      setModels(merged);
+
+      setProviderId((currentProvider) => {
+        const enabledIds = new Set(enabled.map((p) => p.id));
+        if (currentProvider && enabledIds.has(currentProvider)) return currentProvider;
+        const stored = readStored(LAST_PROVIDER_KEY);
+        if (stored && enabledIds.has(stored)) return stored;
+        return enabled[0]?.id ?? '';
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [providerId, providers]);
+
+      setModel((currentModel) => {
+        if (currentModel && merged.some((m) => m.id === currentModel)) return currentModel;
+        const last = readStored(LAST_PROVIDER_KEY) || enabled[0]?.id || '';
+        const rem = last ? readModelForProvider(last) : '';
+        if (rem && merged.some((m) => m.id === rem && m.providerId === last)) return rem;
+        for (const p of enabled) {
+          const rm = readModelForProvider(p.id);
+          if (rm && merged.some((m) => m.id === rm && m.providerId === p.id)) return rm;
+          const def = p.defaultModel?.trim();
+          if (def && merged.some((m) => m.id === def && m.providerId === p.id)) return def;
+        }
+        return merged[0]?.id ?? '';
+      });
+    })().catch(() => { if (!cancelled) setModels([]); });
+    return () => { cancelled = true; };
+  }, [providers]);
 
   useEffect(() => {
     if (model) writeStored(LAST_MODEL_KEY, model);
@@ -879,6 +1073,26 @@ export default function Chat() {
     }
     // A trailing user message is an orphan from a failed attempt; current send appends the new user.
     if (out.length > 0 && out[out.length - 1]?.role === 'user') out.pop();
+
+    // Rolling summary compaction: keep recent turns, compress older turns into a compact memory block.
+    const MAX_FULL = 16;
+    if (out.length > MAX_FULL) {
+      const older = out.slice(0, out.length - MAX_FULL);
+      const recent = out.slice(-MAX_FULL);
+      const points: string[] = [];
+      for (const m of older) {
+        const line = m.content.replace(/\s+/g, ' ').trim();
+        if (!line) continue;
+        const prefix = m.role === 'user' ? 'User asked' : 'Assistant did';
+        points.push('- ' + prefix + ': ' + line.slice(0, 180));
+        if (points.length >= 12) break;
+      }
+      const summary = points.length
+        ? [{ role: 'assistant' as const, content: '[Rolling summary of earlier conversation]\n' + points.join('\n') }]
+        : [];
+      return [...summary, ...recent].slice(-40);
+    }
+
     return out.slice(-40);
   }, [state.messages]);
 
@@ -910,11 +1124,22 @@ export default function Chat() {
       if (chatMode === 'build' || chatMode === 'plan') {
         try {
           if (!activeProjectPath) throw new Error('Select a project in Chat first (use + to add a folder).');
+          readPathsRef.current = new Set();
+          editedPathsRef.current = new Set();
+          setAgentPhase('plan');
+          setAgentPhaseSteps([{ phase: 'plan', message: 'Starting agent...', at: Date.now() }]);
           setAgentSessionId('pending');
           const agentMode = chatMode === 'plan' ? 'plan' : (accessMode === 'full-access' ? 'full-access' : 'auto-edit');
-          const context = history.length > 0
-            ? `[Conversation so far]\n${history.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n').slice(-12000)}\n\n[Current request]\n${trimmed}`
-            : trimmed;
+
+          const memory = loadProjectMemory(activeProjectPath);
+          const memoryBlock = renderProjectMemory(memory);
+          const context = [
+            memoryBlock ? `[Project memory]\n${memoryBlock}` : '',
+            history.length > 0 ? `[Conversation so far]\n${history.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n').slice(-12000)}` : '',
+            `[Current request]\n${trimmed}`,
+          ].filter(Boolean).join('\n\n');
+
+          lastPromptRef.current = trimmed;
           const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning: effectiveReasoning, projectPath: activeProjectPath, prompt: context, mode: agentMode });
           setAgentSessionId(r.sessionId);
           streamRef.current = r.sessionId;
@@ -1300,7 +1525,7 @@ export default function Chat() {
           <div className="flex items-center justify-end gap-2 px-4 pt-3">
             <div className="mr-auto" />
             {(() => {
-              const selectedModelMeta = models.find((m) => m.id === model) || null;
+              const selectedModelMeta = models.find((m) => m.id === model && (!providerId || m.providerId === providerId)) || models.find((m) => m.id === model) || null;
               const contextLimit = selectedModelMeta?.capabilities?.contextLength || 128000;
               const estimated = Math.round(state.messages.reduce((n, m) => n + (m.content?.length || 0), 0) / 4);
               const used = state.usage.totalTokens > 0 ? state.usage.totalTokens : estimated;
@@ -1449,8 +1674,37 @@ export default function Chat() {
                           </div>
                         )}
 
+                        {message.reasoning && message.reasoning.trim().length > 0 && (() => {
+                          const start = message.reasoningStartedAt || 0;
+                          const end = message.reasoningEndedAt || (message.streaming ? Date.now() : 0);
+                          const secs = start && end ? Math.max(1, Math.round((end - start) / 1000)) : null;
+                          const active = message.streaming && !message.reasoningEndedAt;
+                          return (
+                            <details className="group mb-3">
+                              <summary className="chat-row -ml-1.5 flex w-fit cursor-pointer list-none items-center gap-2 rounded-[7px] px-1.5 py-1 text-[12.5px] [&::-webkit-details-marker]:hidden" style={{ color: 'var(--text-muted)' }}>
+                                <span className="flex h-4 w-4 shrink-0 items-center justify-center" style={{ color: active ? 'var(--accent)' : 'var(--text-faint)' }}>
+                                  {active ? (
+                                    <span className="inline-block h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                                  ) : (
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                      <circle cx="12" cy="12" r="9" />
+                                      <path d="M12 7v5l3 3" />
+                                    </svg>
+                                  )}
+                                </span>
+                                <span className="font-medium">Reasoning</span>
+                                {secs !== null && <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-faint)' }}>{secs}s</span>}
+                                <svg className="shrink-0 transition-transform group-open:rotate-180" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{ color: 'var(--text-faint)' }}><path d="m6 9 6 6 6-6"/></svg>
+                              </summary>
+                              <div className="mt-1.5 ml-[7px] border-l pl-3.5 text-[12.5px] leading-[1.7] whitespace-pre-wrap break-words" style={{ borderColor: 'var(--border)', color: 'var(--text-faint)' }}>
+                                {message.reasoning}
+                              </div>
+                            </details>
+                          );
+                        })()}
+
                         {message.activities && message.activities.length > 0 && (
-                          <div className="mb-4 flex flex-col">
+                          <div className="mb-4 flex flex-col divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                             {message.activities.map((a) => {
                               const err = a.status === 'error';
                               const running = a.status === 'running';
@@ -1460,7 +1714,7 @@ export default function Chat() {
                               const args = (a.meta?.args || {}) as any;
                               const added = typeof result?.added === 'number' ? result.added : null;
                               const removed = typeof result?.removed === 'number' ? result.removed : null;
-                              const filePath = String(args?.path || result?.path || '');
+                              const filePath = cleanPath(String(args?.path || result?.path || ''));
                               const fileName = filePath ? (filePath.replace(/\\/g,'/').split('/').filter(Boolean).pop() || filePath) : '';
                               const commandLine = isCmd ? String(args?.command || a.label || '') : '';
                               const detailLine = a.detail && a.detail !== a.label ? a.detail : '';
@@ -1476,9 +1730,9 @@ export default function Chat() {
                               const hasDetails = Boolean(commandLine || outputLine || (result && Object.keys(result).length > 0 && !running));
 
                               return (
-                                <details key={a.id} className="group">
+                                <details key={a.id} className="group" style={{ borderColor: 'var(--border-subtle)' }}>
                                   <summary
-                                    className="flex cursor-pointer list-none items-center gap-2 rounded-[6px] px-1 py-1.5 text-[13px] [&::-webkit-details-marker]:hidden"
+                                    className="chat-row -mx-2 flex cursor-pointer list-none items-center gap-2 rounded-[8px] px-2 py-[7px] text-[12.5px] [&::-webkit-details-marker]:hidden"
                                     style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}
                                   >
                                     <span className="flex w-4 shrink-0 items-center justify-center" style={{ color: err ? 'var(--danger)' : running ? 'var(--accent)' : 'var(--text-faint)' }}>
@@ -1507,8 +1761,8 @@ export default function Chat() {
                                     </span>
                                   </summary>
                                   {hasDetails && (
-                                    <div className="pb-2 pl-6 pr-1">
-                                      <div className="overflow-hidden rounded-[8px] border" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-input) 92%, black)' }}>
+                                    <div className="pb-2.5 pl-6 pr-1 pt-1">
+                                      <div className="overflow-hidden rounded-[10px] border" style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--bg-input) 92%, black)' }}>
                                         {filePath && !isCmd && (
                                           <div className="flex items-center justify-between gap-3 border-b px-3 py-1.5 font-mono text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'color-mix(in srgb, var(--bg-elevated) 70%, transparent)' }}>
                                             <span className="flex min-w-0 items-center gap-2">
@@ -1569,8 +1823,8 @@ export default function Chat() {
                           {message.content ? (
                             <MarkdownView text={message.content} />
                           ) : (
-                            message.streaming ? (
-                              <div className="flex items-center gap-2 py-1 text-[13px]" style={{ color: 'var(--text-faint)' }}>
+                            message.streaming && !(message.reasoning && message.reasoning.trim()) ? (
+                              <div className="flex items-center gap-2 py-1 text-[13px]" style={{ color: 'var(--text-muted)' }}>
                                 <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
                                 <span>{message.activities?.some(a=>a.status==='running') ? 'Working...' : 'Thinking...'}</span>
                               </div>
@@ -1608,6 +1862,75 @@ export default function Chat() {
             </div>
           )}
         </div>
+
+        {(agentPhaseSteps.length > 0 || agentStatus) && (() => {
+          const steps = [
+            { id: 'plan', label: 'Plan' },
+            { id: 'inspect', label: 'Inspect' },
+            { id: 'edit', label: 'Edit' },
+            { id: 'verify', label: 'Verify' },
+            { id: 'report', label: 'Report' },
+          ];
+          const cur = (agentPhase || '').toLowerCase();
+          const mapped = cur === 'thinking' ? 'plan' : cur === 'tool' ? 'inspect' : cur;
+          const finished = mapped === 'report' || mapped === 'cancelled' || mapped === 'error';
+          const curIdx = Math.max(0, steps.findIndex((s) => s.id === mapped));
+          const doneCount = finished ? steps.length : curIdx;
+          const pct = finished ? 100 : Math.min(100, Math.round(((curIdx + 0.5) / steps.length) * 100));
+          return (
+            <div className="px-4 pb-2">
+              <details open className="group mx-auto max-w-[820px] overflow-hidden rounded-[14px] border" style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--bg-panel) 80%, transparent)' }}>
+                <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+                  <span className="shrink-0" style={{ color: 'var(--text-faint)' }}>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M9 6h11M9 12h11M9 18h11" />
+                      <path d="m3.5 6 1.2 1.2L6.8 5" />
+                      <path d="m3.5 12 1.2 1.2 2.1-2.2" />
+                      <path d="m3.5 18 1.2 1.2 2.1-2.2" />
+                    </svg>
+                  </span>
+                  <span className="shrink-0 text-[12.5px] font-medium" style={{ color: 'var(--text)' }}>Agent progress</span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-faint)' }}>· {doneCount}/{steps.length}</span>
+                  <span className="ml-auto min-w-0 truncate text-[11.5px]" style={{ color: 'var(--text-muted)' }}>{agentStatus || 'Working...'}</span>
+                  <svg className="shrink-0 transition-transform group-open:rotate-180" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{ color: 'var(--text-faint)' }}><path d="m6 9 6 6 6-6"/></svg>
+                </summary>
+                <div className="h-[2px] w-full" style={{ background: 'var(--border-subtle)' }} aria-hidden="true">
+                  <div className="h-full rounded-r-full transition-all duration-500 ease-out" style={{ width: `${pct}%`, background: 'var(--accent)' }} />
+                </div>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
+                  {steps.map((s, idx) => {
+                    const done = finished || idx < curIdx;
+                    const active = !finished && idx === curIdx;
+                    return (
+                      <span key={s.id} className="inline-flex items-center gap-1.5 text-[12px]">
+                        <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                          {done ? (
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--ok)' }}><path d="m5 12.5 4.2 4.2L19 7" /></svg>
+                          ) : active ? (
+                            <span className="inline-block h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
+                          ) : (
+                            <span className="inline-block h-[7px] w-[7px] rounded-full border" style={{ borderColor: 'var(--border-strong)' }} />
+                          )}
+                        </span>
+                        <span className="font-medium" style={{ color: active ? 'var(--accent)' : done ? 'var(--text-muted)' : 'var(--text-faint)' }}>{s.label}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+                {agentPhaseSteps.length > 0 && (
+                  <div className="max-h-24 overflow-auto border-t px-4 py-2 font-mono text-[11px] leading-[1.75]" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {agentPhaseSteps.slice(-6).map((s, i) => (
+                      <div key={i} className="flex items-baseline gap-2.5">
+                        <span className="shrink-0 tabular-nums" style={{ color: 'var(--text-faint)' }}>{new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                        <span className="min-w-0 truncate" style={{ color: 'var(--text-muted)' }}>{s.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </details>
+            </div>
+          );
+        })()}
 
         {pendingTool && (
           <div className="px-4 pb-2">
@@ -1651,11 +1974,11 @@ export default function Chat() {
           }}
         >
           <div
-            className="mx-auto flex max-w-[820px] flex-col rounded-[24px] border"
+            className="mx-auto flex max-w-[820px] flex-col rounded-[18px] border"
             style={{
-              borderColor: 'color-mix(in srgb, var(--border-strong) 85%, transparent)',
+              borderColor: 'var(--border)',
               background: 'color-mix(in srgb, var(--bg-panel) 92%, var(--bg-input))',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+              boxShadow: 'var(--shadow-md)',
             }}
           >
             {attachments.length > 0 && (
@@ -1805,25 +2128,39 @@ export default function Chat() {
                   </button>
 
                   {modelPickerOpen && (() => {
-                    const providerLabel = providers.find((p) => p.id === providerId)?.label || providerId || 'Provider';
                     const q = modelQuery.trim().toLowerCase();
-                    const filtered = models.filter((m) => !q || m.id.toLowerCase().includes(q) || (m.label || '').toLowerCase().includes(q));
-                    const recent = readRecentModels().filter((r) => r.providerId === providerId && (!q || r.model.toLowerCase().includes(q)));
-                    const recentIds = new Set(recent.map((r) => r.model));
-                    const rest = filtered.filter((m) => !recentIds.has(m.id));
-                    const pick = (id: string) => {
-                      setModel(id);
-                      if (providerId && id) {
-                        writeModelForProvider(providerId, id);
-                        pushRecentModel({ providerId, model: id, label: providerLabel });
+                    const scope = modelProviderFilter === 'all' ? null : modelProviderFilter;
+                    const filtered = models.filter((m) => {
+                      if (scope && m.providerId !== scope) return false;
+                      if (!q) return true;
+                      const hay = (m.id + ' ' + (m.label || '') + ' ' + (m.providerLabel || '') + ' ' + m.providerId).toLowerCase();
+                      return hay.includes(q);
+                    });
+                    const recent = readRecentModels().filter((r) => {
+                      if (scope && r.providerId !== scope) return false;
+                      if (!q) return true;
+                      const hay = (r.model + ' ' + (r.label || '') + ' ' + r.providerId).toLowerCase();
+                      return hay.includes(q);
+                    });
+                    const recentKeys = new Set(recent.map((r) => r.providerId + '::' + r.model));
+                    const rest = filtered.filter((m) => !recentKeys.has(m.providerId + '::' + m.id));
+
+                    const pick = (m: { providerId: string; model: string; label?: string }) => {
+                      setProviderId(m.providerId);
+                      setModel(m.model);
+                      if (m.providerId && m.model) {
+                        writeStored(LAST_PROVIDER_KEY, m.providerId);
+                        writeModelForProvider(m.providerId, m.model);
+                        pushRecentModel({ providerId: m.providerId, model: m.model, label: m.label || providers.find((p) => p.id === m.providerId)?.label || m.providerId });
                       }
                       setModelPickerOpen(false);
                       setModelQuery('');
                     };
+
                     return (
                       <div
-                        className="absolute bottom-full right-0 z-30 mb-2 flex w-[min(420px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[14px] border shadow-lg"
-                        style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)', maxHeight: 'min(420px, calc(100vh - 140px))' }}
+                        className="absolute bottom-full right-0 z-30 mb-2 flex w-[min(460px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[14px] border shadow-lg"
+                        style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)', maxHeight: 'min(440px, calc(100vh - 140px))' }}
                         role="listbox"
                         aria-label="Models"
                       >
@@ -1831,19 +2168,13 @@ export default function Chat() {
                           <div className="mb-2 flex items-center gap-2 px-1">
                             <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>Provider</span>
                             <select
-                              value={providerId || '__none__'}
-                              onChange={(e) => {
-                                const next = e.target.value;
-                                if (next === '__none__') return;
-                                setProviderId(next);
-                                const remembered = readModelForProvider(next);
-                                const providerDefault = providers.find((p) => p.id === next)?.defaultModel?.trim() || '';
-                                setModel(remembered || providerDefault || '');
-                              }}
+                              value={modelProviderFilter}
+                              onChange={(e) => setModelProviderFilter(e.target.value)}
                               className="min-w-0 flex-1 rounded-md bg-transparent text-[12px] outline-none"
                               style={{ color: 'var(--text-muted)' }}
                             >
-                              {providers.length === 0 ? <option value="__none__">No providers</option> : providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+                              <option value="all">All providers</option>
+                              {providers.filter((p) => p.enabled).map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
                             </select>
                           </div>
                           <div className="flex items-center gap-2 rounded-[10px] border px-3 py-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }}>
@@ -1852,14 +2183,16 @@ export default function Chat() {
                               autoFocus
                               value={modelQuery}
                               onChange={(e) => setModelQuery(e.target.value)}
-                              placeholder="Search models"
+                              placeholder="Search all models"
                               className="min-w-0 flex-1 bg-transparent text-[13px] outline-none"
                               style={{ color: 'var(--text)' }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Escape') { setModelPickerOpen(false); setModelQuery(''); }
                                 if (e.key === 'Enter') {
-                                  const first = (recent[0]?.model) || (filtered[0]?.id);
-                                  if (first) { e.preventDefault(); pick(first); }
+                                  const firstRecent = recent[0];
+                                  const firstModel = rest[0];
+                                  if (firstRecent) { e.preventDefault(); pick({ providerId: firstRecent.providerId, model: firstRecent.model, label: firstRecent.label }); }
+                                  else if (firstModel) { e.preventDefault(); pick({ providerId: firstModel.providerId, model: firstModel.id, label: firstModel.providerLabel }); }
                                 }
                               }}
                             />
@@ -1874,20 +2207,21 @@ export default function Chat() {
                             <div className="mb-1">
                               <div className="px-2 py-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-faint)' }}>Recent</div>
                               {recent.map((r) => {
-                                const active = r.model === model;
+                                const active = r.model === model && r.providerId === providerId;
+                                const pLabel = providers.find((p) => p.id === r.providerId)?.label || r.providerId;
                                 return (
                                   <button
                                     key={'recent-' + r.providerId + '-' + r.model}
                                     type="button"
                                     role="option"
                                     aria-selected={active}
-                                    onClick={() => pick(r.model)}
+                                    onClick={() => pick({ providerId: r.providerId, model: r.model, label: r.label || pLabel })}
                                     className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                                     style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 60%, transparent)' : 'transparent' }}
                                   >
                                     <span className="w-4 shrink-0 text-center" style={{ color: 'var(--accent)' }}>{active ? '✓' : ''}</span>
                                     <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--text)' }}>{r.model}</span>
-                                    <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>{providerLabel}</span>
+                                    <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>{pLabel}</span>
                                   </button>
                                 );
                               })}
@@ -1895,27 +2229,27 @@ export default function Chat() {
                           )}
 
                           <div>
-                            <div className="px-2 py-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-faint)' }}>{providerLabel}</div>
+                            <div className="px-2 py-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-faint)' }}>{scope ? (providers.find((p) => p.id === scope)?.label || scope) : 'All models'}</div>
                             {rest.length === 0 && recent.length === 0 && (
                               <div className="px-3 py-6 text-center text-[12px]" style={{ color: 'var(--text-faint)' }}>
-                                {models.length === 0 ? 'No models loaded for this provider.' : 'No matching models.'}
+                                {models.length === 0 ? 'No models loaded from connected providers.' : 'No matching models.'}
                               </div>
                             )}
                             {rest.map((m) => {
-                              const active = m.id === model;
+                              const active = m.id === model && m.providerId === providerId;
                               return (
                                 <button
-                                  key={m.id}
+                                  key={m.providerId + '::' + m.id}
                                   type="button"
                                   role="option"
                                   aria-selected={active}
-                                  onClick={() => pick(m.id)}
+                                  onClick={() => pick({ providerId: m.providerId, model: m.id, label: m.providerLabel })}
                                   className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                                   style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 60%, transparent)' : 'transparent' }}
                                 >
                                   <span className="w-4 shrink-0 text-center" style={{ color: 'var(--accent)' }}>{active ? '✓' : ''}</span>
                                   <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--text)' }}>{m.id}</span>
-                                  <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>{providerLabel}</span>
+                                  <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-faint)' }}>{m.providerLabel}</span>
                                 </button>
                               );
                             })}

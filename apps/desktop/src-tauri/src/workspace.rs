@@ -113,7 +113,7 @@ pub fn read_file(project_root: &Path, path: &str) -> AppResult<Value> {
     }
     let bytes = fs::read(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
     let content = String::from_utf8_lossy(&bytes).to_string();
-    Ok(json!({ "path": full.display().to_string(), "content": content, "bytes": bytes.len() }))
+    Ok(json!({ "path": display_path(&full), "content": content, "bytes": bytes.len() }))
 }
 
 pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
@@ -130,7 +130,7 @@ pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
         }
         entries.push(FileEntry {
             name,
-            path: item.path().display().to_string(),
+            path: display_path(&item.path()),
             is_dir,
             size: meta.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
         });
@@ -140,7 +140,18 @@ pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
             .cmp(&a.is_dir)
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    Ok(json!({ "path": full.display().to_string(), "entries": entries }))
+    Ok(json!({ "path": display_path(&full), "entries": entries }))
+}
+
+fn display_path(p: &Path) -> String {
+    let s = p.to_string_lossy().to_string();
+    if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{}", stripped);
+    }
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        return stripped.to_string();
+    }
+    s
 }
 
 fn is_ignored_name(name: &str) -> bool {
@@ -248,13 +259,13 @@ pub fn checkpoint_file(project_root: &Path, path: &str) -> AppResult<CheckpointR
         }
         let bytes = fs::read(&full).map_err(|e| AppError::Internal(format!("read failed: {e}")))?;
         Ok(CheckpointRecord {
-            path: full.display().to_string(),
+            path: display_path(&full),
             existed: true,
             previous_content: Some(String::from_utf8_lossy(&bytes).to_string()),
         })
     } else {
         Ok(CheckpointRecord {
-            path: full.display().to_string(),
+            path: display_path(&full),
             existed: false,
             previous_content: None,
         })
@@ -302,7 +313,7 @@ pub fn write_file(project_root: &Path, path: &str, content: &str) -> AppResult<V
         None => (line_count(content), 0),
     };
     Ok(json!({
-        "path": full.display().to_string(),
+        "path": display_path(&full),
         "bytes": content.len(),
         "existed": existed,
         "added": added,
@@ -346,7 +357,7 @@ pub fn edit_file(
     let removed = (old_lines - new_lines).max(0);
     fs::write(&full, &updated).map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
     Ok(json!({
-        "path": full.display().to_string(),
+        "path": display_path(&full),
         "replacements": replacements,
         "added": added,
         "removed": removed
