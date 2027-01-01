@@ -459,7 +459,10 @@ pub struct ModelsListRequest {
 
 #[tauri::command]
 pub async fn models_list(state: State<'_, AppState>, req: ModelsListRequest) -> AppResult<Value> {
-    let api_key = req.api_key.clone().or_else(|| provider_key(&req.provider_id));
+    let api_key = req
+        .api_key
+        .clone()
+        .or_else(|| provider_key(&req.provider_id));
     let mut params = json!({ "providerId": req.provider_id });
     if let Some(key) = api_key {
         params["apiKey"] = json!(key);
@@ -757,10 +760,12 @@ pub async fn open_native_terminal(cwd: Option<String>) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
         {
-            use std::process::Command;
             use std::os::windows::process::CommandExt;
+            use std::process::Command;
             const CREATE_NEW_CONSOLE: u32 = 0x00000010;
-            let dir = cwd.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| ".".to_string());
+            let dir = cwd
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| ".".to_string());
             // Prefer Windows Terminal (wt) if available, fallback to powershell.
             let try_wt = Command::new("wt.exe")
                 .arg("-d")
@@ -769,7 +774,14 @@ pub async fn open_native_terminal(cwd: Option<String>) -> AppResult<()> {
                 .spawn();
             if try_wt.is_err() {
                 Command::new("cmd.exe")
-                    .args(["/C", "start", "powershell.exe", "-NoExit", "-Command", &format!("Set-Location -LiteralPath '{}'", dir.replace("'", "''"))])
+                    .args([
+                        "/C",
+                        "start",
+                        "powershell.exe",
+                        "-NoExit",
+                        "-Command",
+                        &format!("Set-Location -LiteralPath '{}'", dir.replace("'", "''")),
+                    ])
                     .creation_flags(0x08000000) // CREATE_NO_WINDOW for the launcher itself
                     .spawn()
                     .map_err(|e| AppError::Internal(format!("failed to open terminal: {e}")))?;
@@ -779,7 +791,9 @@ pub async fn open_native_terminal(cwd: Option<String>) -> AppResult<()> {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = cwd;
-            Err(AppError::Invalid("Native terminal launch not implemented for this OS".into()))
+            Err(AppError::Invalid(
+                "Native terminal launch not implemented for this OS".into(),
+            ))
         }
     })
     .await
