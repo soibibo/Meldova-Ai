@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { ptyCreate, ptyKill, ptyResize, ptyWrite, subscribePty, ipc } from '../lib/ipc';
+import { ptyCreate, ptyKill, ptyResize, ptyWrite, subscribePty } from '../lib/ipc';
 
 function getActiveProjectPath(): string | undefined {
   try {
@@ -106,8 +106,6 @@ export function TerminalPanel() {
             </div>
           ))}
         </div>
-
-        <button className="btn btn-secondary h-7 px-2 text-[11px]" onClick={() => { const cwd = getActiveProjectPath(); void ipc.openNativeTerminal(cwd ?? null).catch((e:any) => setError(e?.message || String(e))); }}>Open native terminal</button>
         <button className="btn btn-secondary h-7 px-2 text-[11px]" onClick={() => void makeTab()}>New tab</button>
       </div>
       {error && <div className="px-3 py-2 text-[11px]" style={{ color: '#ff8a8a', background: '#2a1212', borderBottom: '1px solid #402020' }}>{error}</div>}
