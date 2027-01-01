@@ -49,8 +49,6 @@ export function App() {
           route={route}
           status={sidecar.status}
           statusError={sidecar.error}
-          themeMode={theme.mode}
-          onCycleTheme={theme.cycle}
           onOpenPalette={openPalette}
         />
 

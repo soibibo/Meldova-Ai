@@ -686,6 +686,11 @@ export async function workspaceListDir(projectPath: string, path: string): Promi
   if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
   return await (tauriInvoke as any)('workspace_list_dir', { req: { projectPath, path } });
 }
+
+export async function workspaceListFiles(projectPath: string, query = '', maxResults = 120): Promise<any> {
+  if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
+  return await (tauriInvoke as any)('workspace_list_files', { req: { projectPath, query, maxResults } });
+}
 export async function workspaceSearch(projectPath: string, query: string, maxResults = 100): Promise<any> {
   if (!isTauri()) throw new Error('Workspace is available in the desktop app only.');
   return await (tauriInvoke as any)('workspace_search', { req: { projectPath, query, maxResults } });

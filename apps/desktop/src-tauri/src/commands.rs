@@ -544,6 +544,14 @@ pub struct WorkspaceSearchRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceListFilesRequest {
+    pub project_path: String,
+    pub query: Option<String>,
+    pub max_results: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceWriteRequest {
     pub project_path: String,
     pub path: String,
@@ -629,6 +637,20 @@ pub async fn workspace_search(req: WorkspaceSearchRequest) -> AppResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = ensure_project_root(&req.project_path)?;
         crate::workspace::search_in_files(&root, &req.query, req.max_results.unwrap_or(100))
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn workspace_list_files(req: WorkspaceListFilesRequest) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = ensure_project_root(&req.project_path)?;
+        crate::workspace::list_files(
+            &root,
+            req.query.as_deref().unwrap_or(""),
+            req.max_results.unwrap_or(120),
+        )
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?

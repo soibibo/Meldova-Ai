@@ -2,16 +2,13 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { RouteDef } from '../app/routes';
 import type { SidecarStatus } from '../lib/ipc';
-import type { ThemeMode } from '../lib/theme';
 import { cn } from '../lib/cn';
-import { MonitorIcon, MoonIcon, SearchIcon, SunIcon } from './icons';
+import { SearchIcon } from './icons';
 
 interface TopBarProps {
   route: RouteDef;
   status: SidecarStatus | null;
   statusError: string | null;
-  themeMode: ThemeMode;
-  onCycleTheme: () => void;
   onOpenPalette: () => void;
 }
 
@@ -45,18 +42,12 @@ export function describeStatus(
   }
 }
 
-const THEME_ICON = { system: MonitorIcon, dark: MoonIcon, light: SunIcon } as const;
-const THEME_LABEL = { system: 'Theme: follow system', dark: 'Theme: dark', light: 'Theme: light' } as const;
-
 export const TopBar = memo(function TopBar({
   route,
   status: _status,
   statusError: _statusError,
-  themeMode,
-  onCycleTheme,
   onOpenPalette,
 }: TopBarProps) {
-  const ThemeIcon = THEME_ICON[themeMode];
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -168,17 +159,6 @@ export const TopBar = memo(function TopBar({
         <SearchIcon size={13} />
         <span className="hidden sm:inline">Search</span>
         <kbd className="kbd ml-1 hidden md:inline-flex">Ctrl K</kbd>
-      </button>
-
-      <button
-        type="button"
-        onClick={onCycleTheme}
-        title={THEME_LABEL[themeMode]}
-        aria-label={THEME_LABEL[themeMode]}
-        className="icon-btn"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        <ThemeIcon size={15} />
       </button>
 
       <div className="ml-1 flex items-center gap-1" data-tauri-drag-region="false">

@@ -10,11 +10,12 @@
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from 'react';
 import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/shared';
-import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, workspaceUndo, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
+import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceListFiles, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, workspaceUndo, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
 import { chatReducer, emptyChat } from '../app/chatState';
 import { cn } from '../lib/cn';
 import { AlertIcon, CloseIcon, PlusIcon, SendIcon } from '../components/icons';
 import { MarkdownView } from '../components/Markdown';
+import { FileTypeIcon, fileExt } from '../components/FileTypeIcon';
 import { SelectMenu } from '../components/SelectMenu';
 import { TerminalPanel } from '../components/TerminalPanel';
 import hljs from 'highlight.js/lib/common';
@@ -380,8 +381,9 @@ export default function Chat() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<{id:string; name:string; dataUrl:string; type:string}[]>([]);
+  type MentionItem = { path: string; name: string; isDir: boolean };
   const [mentionOpen, setMentionOpen] = useState(false);
-  const [mentionItems, setMentionItems] = useState<string[]>([]);
+  const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
   const modelPickerRef = useRef<HTMLDivElement>(null);
@@ -399,6 +401,13 @@ export default function Chat() {
   });
   const [mentionIndex, setMentionIndex] = useState(0);
   const attachRef = useRef<HTMLInputElement>(null);
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = '0px';
+    ta.style.height = Math.min(180, Math.max(44, ta.scrollHeight)) + 'px';
+  }, [draft]);
   const [send, setSend] = useState<SendState>({ kind: 'idle' });
   const [error, setError] = useState<string | null>(null);
   const [reasoning, setReasoning] = useState<'off' | 'low' | 'medium' | 'high' | 'max'>(() => {
@@ -827,6 +836,52 @@ export default function Chat() {
   );
 
   const sendingRef = useRef(false);
+  const history = useMemo(() => {
+    // Keep completed turns. Include assistant messages that have content OR tool activity,
+    // so agent/file context is not lost when an assistant reply was mostly tool work.
+    const clean = state.messages.filter((m) => {
+      if (m.streaming) return false;
+      if (m.role === 'user') return !m.error && m.content.trim().length > 0;
+      // assistant: keep if it has text, or if it did tool work (even if errored/empty text)
+      const hasText = m.content.trim().length > 0;
+      const hasActivity = Array.isArray(m.activities) && m.activities.length > 0;
+      return hasText || hasActivity;
+    });
+    const out: { role: 'user' | 'assistant'; content: string }[] = [];
+    for (const m of clean) {
+      let content = m.content.trim();
+      if (m.role === 'assistant') {
+        const acts = (m.activities || []).filter((a) => a && a.status !== 'running');
+        if (acts.length > 0) {
+          const lines = acts.slice(-12).map((a) => {
+            const args = (a.meta?.args || {}) as any;
+            const file = String(args?.path || '').replace(/\\/g, '/');
+            const cmd = a.name === 'run_command' ? String(args?.command || a.label || '') : '';
+            const target = file || cmd || a.label || a.name;
+            const status = a.status === 'error' ? 'error' : 'ok';
+            return `- ${a.name}: ${target} [${status}]`;
+          });
+          const summary = `[Tool activity]\n${lines.join('\n')}`;
+          content = content ? `${content}\n\n${summary}` : summary;
+        }
+        if (m.error?.message) {
+          content = content ? `${content}\n\n[Error]: ${m.error.message}` : `[Error]: ${m.error.message}`;
+        }
+        if (!content) continue;
+      }
+      const last = out[out.length - 1];
+      if (last && last.role === m.role) {
+        // Consecutive same-role message means a prior turn was orphaned; merge.
+        out[out.length - 1] = { role: m.role, content: `${last.content}\n\n${content}` };
+      } else {
+        out.push({ role: m.role, content });
+      }
+    }
+    // A trailing user message is an orphan from a failed attempt; current send appends the new user.
+    if (out.length > 0 && out[out.length - 1]?.role === 'user') out.pop();
+    return out.slice(-40);
+  }, [state.messages]);
+
   const sendTurn = useCallback(
     async (text: string, baseMessages: { role: 'user' | 'assistant'; content: string }[], attachmentsForMessage: {name:string; dataUrl:string; type:string}[] = []) => {
       if (sendingRef.current) return;
@@ -857,7 +912,10 @@ export default function Chat() {
           if (!activeProjectPath) throw new Error('Select a project in Chat first (use + to add a folder).');
           setAgentSessionId('pending');
           const agentMode = chatMode === 'plan' ? 'plan' : (accessMode === 'full-access' ? 'full-access' : 'auto-edit');
-          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning: effectiveReasoning, projectPath: activeProjectPath, prompt: trimmed, mode: agentMode });
+          const context = history.length > 0
+            ? `[Conversation so far]\n${history.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n').slice(-12000)}\n\n[Current request]\n${trimmed}`
+            : trimmed;
+          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning: effectiveReasoning, projectPath: activeProjectPath, prompt: context, mode: agentMode });
           setAgentSessionId(r.sessionId);
           streamRef.current = r.sessionId;
           dispatch({ type: 'bind', streamId: r.sessionId });
@@ -912,36 +970,18 @@ export default function Chat() {
         sendingRef.current = false;
       }
     },
-    [conversationId, model, providerId, reasoning, refreshConversations, chatMode, activeProjectPath, dispatch, providers],
+    [conversationId, model, providerId, reasoning, refreshConversations, chatMode, activeProjectPath, accessMode, history, dispatch, providers],
   );
-
-  const history = useMemo(() => {
-    // Keep only completed, non-error turns with content. Drop orphan/duplicate
-    // user messages from failed attempts (they would create malformed sequences).
-    const clean = state.messages.filter((m) => !m.streaming && !m.error && m.content.trim());
-    const out: { role: 'user' | 'assistant'; content: string }[] = [];
-    for (const m of clean) {
-      const last = out[out.length - 1];
-      if (last && last.role === m.role) {
-        // Consecutive same-role message means a prior turn was orphaned; keep the latest.
-        out[out.length - 1] = { role: m.role, content: m.content };
-      } else {
-        out.push({ role: m.role, content: m.content });
-      }
-    }
-    // A trailing user message is an orphan from a failed attempt; current send appends the new user.
-    if (out.length > 0 && out[out.length - 1]?.role === 'user') out.pop();
-    return out;
-  }, [state.messages]);
 
   const refreshMention = useCallback(async (query: string) => {
     if (!activeProjectPath) { setMentionItems([]); return; }
     try {
-      const r: any = await workspaceListDir(activeProjectPath, '.');
+      const r: any = await workspaceListFiles(activeProjectPath, query || '', 80);
       const entries = Array.isArray(r?.entries) ? r.entries : [];
-      const q = query.toLowerCase();
-      const items = entries.map((e:any) => String(e.path || e.name || '')).filter((p:string) => p && (!q || p.toLowerCase().includes(q))).slice(0, 8);
-      setMentionItems(items);
+      const items: MentionItem[] = entries
+        .map((e: any) => ({ path: String(e.path || ''), name: String(e.name || e.path || ''), isDir: Boolean(e.isDir) }))
+        .filter((e: MentionItem) => e.path);
+      setMentionItems(items.slice(0, 12));
       setMentionIndex(0);
     } catch { setMentionItems([]); }
   }, [activeProjectPath]);
@@ -1403,10 +1443,11 @@ export default function Chat() {
                       </div>
                     ) : (
                       <div className="w-full min-w-0 pt-1">
-                        <div className="mb-2 flex items-center gap-2">
-                          <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>Meldova</span>
-                          {message.streaming && <span className="text-[11px]" style={{ color: 'var(--text-faint)' }}>working</span>}
-                        </div>
+                        {!message.streaming && (
+                          <div className="mb-2 flex items-center gap-2">
+                            <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>Meldova</span>
+                          </div>
+                        )}
 
                         {message.activities && message.activities.length > 0 && (
                           <div className="mb-4 flex flex-col">
@@ -1445,6 +1486,8 @@ export default function Chat() {
                                         <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
                                       ) : isCmd ? (
                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+                                      ) : filePath ? (
+                                        <FileTypeIcon path={filePath} size={15} isDir={a.name === 'list_dir' || Array.isArray(result?.entries)} />
                                       ) : (
                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
                                       )}
@@ -1468,7 +1511,10 @@ export default function Chat() {
                                       <div className="overflow-hidden rounded-[8px] border" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-input) 92%, black)' }}>
                                         {filePath && !isCmd && (
                                           <div className="flex items-center justify-between gap-3 border-b px-3 py-1.5 font-mono text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'color-mix(in srgb, var(--bg-elevated) 70%, transparent)' }}>
-                                            <span className="min-w-0 truncate">{filePath.replace(/\\/g,'/').split('/').filter(Boolean).pop() || filePath}</span>
+                                            <span className="flex min-w-0 items-center gap-2">
+                                              <FileTypeIcon path={filePath} size={14} />
+                                              <span className="min-w-0 truncate" title={filePath}>{filePath.replace(/\\/g,'/')}</span>
+                                            </span>
                                             <span className="flex shrink-0 items-center gap-2 tabular-nums">
                                               {typeof result?.added === 'number' && <span style={{ color: '#7db68f' }}>+{result.added}</span>}
                                               {typeof result?.removed === 'number' && <span style={{ color: '#d46a6a' }}>-{result.removed}</span>}
@@ -1493,18 +1539,18 @@ export default function Chat() {
                                           </div>
                                         ) : a.name === 'write_file' ? (
                                           typeof args?.content === 'string' && args.content.length > 0 ? (
-                                            <CodePreview code={clipText(String(args.content), 12000)} path={filePath} maxHeight={340} />
+                                            <CodePreview code={clipText(String(args.content), 120000)} path={filePath} maxHeight={560} />
                                           ) : (
                                             <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine || '(no content)'}</div>
                                           )
                                         ) : a.name === 'edit_file' ? (
                                           (typeof args?.oldString === 'string' || typeof args?.newString === 'string') ? (
-                                            <DiffPreview oldStr={clipText(String(args?.oldString ?? ''), 6000)} newStr={clipText(String(args?.newString ?? ''), 6000)} path={filePath} maxHeight={340} />
+                                            <DiffPreview oldStr={clipText(String(args?.oldString ?? ''), 80000)} newStr={clipText(String(args?.newString ?? ''), 80000)} path={filePath} maxHeight={560} />
                                           ) : (
                                             <div className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>{outputLine || '(no diff)'}</div>
                                           )
                                         ) : a.name === 'read_file' && typeof result?.content === 'string' && result.content.length > 0 ? (
-                                          <CodePreview code={clipText(String(result.content), 8000)} path={filePath} maxHeight={260} />
+                                          <CodePreview code={clipText(String(result.content), 60000)} path={filePath} maxHeight={420} />
                                         ) : (
                                           <div className="px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
                                             {outputLine || '(no output)'}
@@ -1592,7 +1638,7 @@ export default function Chat() {
           </div>
         )}
         <form
-          className="px-4 pb-4 pt-2"
+          className="px-4 pb-3 pt-1"
           onSubmit={(event) => {
             event.preventDefault();
             if (streaming || send.kind === 'sending') {
@@ -1605,11 +1651,11 @@ export default function Chat() {
           }}
         >
           <div
-            className="mx-auto flex max-w-[820px] flex-col rounded-[22px] border"
+            className="mx-auto flex max-w-[820px] flex-col rounded-[24px] border"
             style={{
-              borderColor: 'var(--border-strong)',
-              background: 'var(--bg-panel)',
-              boxShadow: 'var(--shadow-sm)',
+              borderColor: 'color-mix(in srgb, var(--border-strong) 85%, transparent)',
+              background: 'color-mix(in srgb, var(--bg-panel) 92%, var(--bg-input))',
+              boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
             }}
           >
             {attachments.length > 0 && (
@@ -1626,22 +1672,34 @@ export default function Chat() {
 
             <div className="relative">
               {mentionOpen && mentionItems.length > 0 && (
-                <div className="absolute bottom-full left-4 z-20 mb-2 w-[min(420px,calc(100%-2rem))] rounded-[10px] border p-1 shadow-lg" style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)' }}>
-                  {mentionItems.map((item, idx) => (
-                    <button
-                      key={item}
-                      type="button"
-                      className="block w-full truncate rounded px-2 py-1.5 text-left text-[11px]"
-                      style={{ background: idx === mentionIndex ? 'var(--bg-hover)' : 'transparent', color: 'var(--text-muted)' }}
-                      onMouseDown={(e) => { e.preventDefault(); insertMention(item); }}
-                    >
-                      @{item}
-                    </button>
-                  ))}
+                <div className="absolute bottom-full left-4 z-20 mb-2 max-h-[320px] w-[min(560px,calc(100%-2rem))] overflow-y-auto rounded-[10px] border p-1.5 shadow-lg" style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)' }}>
+                  {mentionItems.map((item, idx) => {
+                    const active = idx === mentionIndex;
+                    const ext = item.isDir ? '' : fileExt(item.path);
+                    return (
+                      <button
+                        key={item.path}
+                        type="button"
+                        className="flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-left text-[12px] transition-colors"
+                        style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 55%, var(--bg-hover))' : 'transparent', color: 'var(--text-muted)' }}
+                        onMouseEnter={() => setMentionIndex(idx)}
+                        onMouseDown={(e) => { e.preventDefault(); insertMention(item.path); }}
+                      >
+                        <FileTypeIcon path={item.path} isDir={item.isDir} size={16} />
+                        <span className="min-w-0 flex-1 truncate font-mono text-[12px]" style={{ color: active ? 'var(--text)' : 'var(--text-muted)' }}>
+                          {item.path}
+                        </span>
+                        <span className="shrink-0 text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>
+                          {item.isDir ? 'dir' : (ext || 'file')}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <textarea
                 id="meldova-chat-input"
+                ref={(el) => { taRef.current = el; }}
                 value={draft}
                 onChange={(event) => onDraftChange(event.target.value, event.target.selectionStart ?? event.target.value.length)}
                 onPaste={(event) => {
@@ -1658,7 +1716,7 @@ export default function Chat() {
                   if (mentionOpen && mentionItems.length > 0) {
                     if (event.key === 'ArrowDown') { event.preventDefault(); setMentionIndex((i)=>Math.min(i+1, mentionItems.length-1)); return; }
                     if (event.key === 'ArrowUp') { event.preventDefault(); setMentionIndex((i)=>Math.max(i-1, 0)); return; }
-                    if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); const item = mentionItems[mentionIndex]; if (item) insertMention(item); return; }
+                    if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); const item = mentionItems[mentionIndex]; if (item) insertMention(item.path); return; }
                     if (event.key === 'Escape') { setMentionOpen(false); return; }
                   }
                   if (event.key === 'Enter' && !event.shiftKey) {
@@ -1666,42 +1724,83 @@ export default function Chat() {
                     if (!(streaming || send.kind === 'sending')) onSubmit();
                   }
                 }}
-                rows={2}
+                rows={1}
                 aria-label="Message"
-                placeholder="Add a message... Use @ to tag a project file"
-                className="min-h-[56px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-[14px] font-medium leading-relaxed outline-none"
+                placeholder="Do something..."
+                className="max-h-[180px] min-h-[44px] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-[var(--text-faint)]"
                 style={{ color: 'var(--text)' }}
               />
             </div>
 
-            <div className="flex items-end justify-between gap-3 px-3 pb-3">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 <input ref={attachRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void addImages(e.target.files); e.target.value = ''; }} />
                 <button
                   type="button"
-                  className="icon-btn h-8 w-8 shrink-0 rounded-full border"
-                  style={{ borderColor: 'var(--border)', background: 'transparent', color: 'var(--text-muted)' }}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--text-muted)' }}
                   title="Attach image"
                   aria-label="Attach image"
                   onClick={() => attachRef.current?.click()}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m21.44 11.05-9.19 9.19a6 6 0 1 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 1 1-2.83-2.83l8.49-8.48"/>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14"/>
                   </svg>
                 </button>
 
-                <div className="relative" ref={modelPickerRef}>
+                <SelectMenu
+                  ariaLabel="Mode"
+                  value={chatMode}
+                  options={[
+                    { value: 'chat', label: 'Chat' },
+                    { value: 'build', label: 'Build' },
+                    { value: 'plan', label: 'Plan' },
+                  ]}
+                  onChange={(v) => setChatMode(v as 'chat' | 'build' | 'plan')}
+                  buttonClassName="h-8 !px-2.5 !text-[12px]"
+                />
+
+                {chatMode === 'build' && (
+                  <SelectMenu
+                    ariaLabel="Build access"
+                    value={accessMode}
+                    options={[
+                      { value: 'accept-edits', label: 'Accept edits' },
+                      { value: 'full-access', label: 'Full access' },
+                    ]}
+                    onChange={(v) => setAccessMode(v as 'accept-edits' | 'full-access')}
+                    buttonClassName="h-8 !px-2.5 !text-[12px]"
+                  />
+                )}
+
+                <SelectMenu
+                  ariaLabel="Reasoning effort"
+                  value={reasoning}
+                  options={[
+                    { value: 'off', label: 'Off' },
+                    { value: 'low', label: 'Low' },
+                    { value: 'medium', label: 'Medium' },
+                    { value: 'high', label: 'High' },
+                    { value: 'max', label: 'Max' },
+                  ]}
+                  onChange={(v) => setReasoning(v as 'off' | 'low' | 'medium' | 'high' | 'max')}
+                  buttonClassName="h-8 !px-2.5 !text-[12px]"
+                />
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div className="relative min-w-0 max-w-[240px]" ref={modelPickerRef}>
                   <button
                     type="button"
                     aria-label="Select model"
                     aria-haspopup="listbox"
                     aria-expanded={modelPickerOpen}
                     onClick={() => { setModelPickerOpen((v) => !v); setModelQuery(''); }}
-                    className="flex h-8 min-w-[140px] max-w-[260px] items-center gap-2 rounded-full border bg-transparent px-3 text-left text-[12.5px] font-medium outline-none transition-colors hover:bg-[var(--bg-hover)]"
-                    style={{ borderColor: 'var(--border)', color: model ? 'var(--text)' : 'var(--text-muted)' }}
+                    className="flex h-8 min-w-0 max-w-[240px] items-center gap-1.5 rounded-full bg-transparent px-2 text-left text-[12px] font-medium outline-none transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: model ? 'var(--text-muted)' : 'var(--text-faint)' }}
                     title={model || 'Select model'}
                   >
-                    <span className="min-w-0 flex-1 truncate font-mono">{model || 'Select model'}</span>
+                    <span className="min-w-0 truncate">{model || 'Select model'}</span>
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" style={{ color: 'var(--text-faint)', flexShrink: 0 }} aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                   </button>
 
@@ -1723,12 +1822,30 @@ export default function Chat() {
                     };
                     return (
                       <div
-                        className="absolute bottom-full left-0 z-30 mb-2 w-[min(420px,calc(100vw-3rem))] overflow-hidden rounded-[14px] border shadow-lg"
-                        style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)' }}
+                        className="absolute bottom-full right-0 z-30 mb-2 flex w-[min(420px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[14px] border shadow-lg"
+                        style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)', maxHeight: 'min(420px, calc(100vh - 140px))' }}
                         role="listbox"
                         aria-label="Models"
                       >
                         <div className="border-b p-2" style={{ borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-elevated) 60%, transparent)' }}>
+                          <div className="mb-2 flex items-center gap-2 px-1">
+                            <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>Provider</span>
+                            <select
+                              value={providerId || '__none__'}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                if (next === '__none__') return;
+                                setProviderId(next);
+                                const remembered = readModelForProvider(next);
+                                const providerDefault = providers.find((p) => p.id === next)?.defaultModel?.trim() || '';
+                                setModel(remembered || providerDefault || '');
+                              }}
+                              className="min-w-0 flex-1 rounded-md bg-transparent text-[12px] outline-none"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {providers.length === 0 ? <option value="__none__">No providers</option> : providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+                            </select>
+                          </div>
                           <div className="flex items-center gap-2 rounded-[10px] border px-3 py-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }}>
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" style={{ color: 'var(--text-faint)', flexShrink: 0 }} aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                             <input
@@ -1747,12 +1864,12 @@ export default function Chat() {
                               }}
                             />
                             {modelQuery && (
-                              <button type="button" className="text-[11px]" style={{ color: 'var(--text-faint)' }} onClick={() => setModelQuery('')} aria-label="Clear search">×</button>
+                              <button type="button" className="text-[11px]" style={{ color: 'var(--text-faint)' }} onClick={() => setModelQuery('')} aria-label="Clear search">A-</button>
                             )}
                           </div>
                         </div>
 
-                        <div className="max-h-[340px] overflow-y-auto p-1.5">
+                        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
                           {recent.length > 0 && (
                             <div className="mb-1">
                               <div className="px-2 py-1.5 text-[11px] font-semibold" style={{ color: 'var(--text-faint)' }}>Recent</div>
@@ -1808,80 +1925,14 @@ export default function Chat() {
                     );
                   })()}
                 </div>
-
-                <SelectMenu
-                  ariaLabel="Provider"
-                  value={providerId || '__none__'}
-                  options={providers.length === 0
-                    ? [{ value: '__none__', label: 'No providers' }]
-                    : providers.map((provider) => ({ value: provider.id, label: provider.label }))}
-                  onChange={(next) => {
-                    if (next === '__none__') return;
-                    setProviderId(next);
-                    const remembered = readModelForProvider(next);
-                    const providerDefault = providers.find((p) => p.id === next)?.defaultModel?.trim() || '';
-                    setModel(remembered || providerDefault || '');
-                  }}
-                />
-
-
-                <SelectMenu
-                  ariaLabel="Mode"
-                  value={chatMode}
-                  options={[
-                    { value: 'chat', label: 'Chat' },
-                    { value: 'build', label: 'Build' },
-                    { value: 'plan', label: 'Plan' },
-                  ]}
-                  onChange={(v) => setChatMode(v as 'chat' | 'build' | 'plan')}
-                />
-                {chatMode === 'build' && (
-                  <SelectMenu
-                    ariaLabel="Build access"
-                    value={accessMode}
-                    options={[
-                      { value: 'accept-edits', label: 'Accept edits' },
-                      { value: 'full-access', label: 'Auto (full access)' },
-                    ]}
-                    onChange={(v) => setAccessMode(v as 'accept-edits' | 'full-access')}
-                  />
-                )}
-                <div className="flex items-center gap-1 rounded-full border px-1.5 h-8" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }} title="Reasoning effort">
-                  <button
-                    type="button"
-                    className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--bg-hover)]"
-                    aria-label="Reduce reasoning"
-                    onClick={() => {
-                      const levels = ['off','low','medium','high','max'] as const;
-                      const i = levels.indexOf(reasoning);
-                      setReasoning(levels[Math.max(0, i - 1)] ?? 'off');
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M5 12h14"/></svg>
-                  </button>
-                  <span className="min-w-[52px] text-center text-[10.5px] capitalize">{reasoning === 'off' ? 'Reason' : reasoning}</span>
-                  <button
-                    type="button"
-                    className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--bg-hover)]"
-                    aria-label="Increase reasoning"
-                    onClick={() => {
-                      const levels = ['off','low','medium','high','max'] as const;
-                      const i = levels.indexOf(reasoning);
-                      setReasoning(levels[Math.min(levels.length - 1, i + 1)] ?? 'max');
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 5v14M5 12h14"/></svg>
-                  </button>
-                </div>
-
-                {!streaming && send.kind !== 'sending' && state.messages.length > 0 && (
-                  <button type="button" onClick={retry} className="h-8 rounded-full px-2 text-[11px] transition-colors hover:bg-[var(--bg-hover)]" style={{ color: 'var(--text-faint)' }} title="Retry last message">
-                    Retry
-                  </button>
-                )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="ml-auto flex shrink-0 items-center gap-1.5 self-end">
+                {!streaming && send.kind !== 'sending' && state.messages.length > 0 && (
+                  <button type="button" onClick={retry} className="flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)]" style={{ color: 'var(--text-faint)' }} title="Retry last message" aria-label="Retry last message">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                  </button>
+                )}
                 {streaming || send.kind === 'sending' ? (
                   <button
                     type="button"
@@ -1913,17 +1964,17 @@ export default function Chat() {
             </div>
           </div>
 
-          <div className="mx-auto mt-2 flex max-w-[820px] items-center justify-between gap-3 px-2 text-[11.5px] font-medium" style={{ color: 'var(--text-faint)' }}>
-            <span>
+          <div className="mx-auto mt-1.5 flex max-w-[820px] items-center justify-between gap-3 px-2 text-[10.5px]" style={{ color: 'var(--text-faint)' }}>
+            <span className="truncate">
               {send.kind === 'sending'
                 ? (agentStatus || 'Sending...')
                 : streaming
                   ? (agentStatus || 'Generating response...')
                   : activeProjectPath && chatMode === 'chat'
-                    ? 'Project selected — switch to Build/Plan for file actions'
+                    ? 'Project selected - switch to Build/Plan for file actions'
                     : 'Enter to send / Shift+Enter for a new line'}
             </span>
-            <span>{activeProjectPath ? `Project: ${activeProjectName || 'selected'}` : (providerId ? 'Key stays on this machine' : 'No provider selected')}</span>
+            <span className="shrink-0">{activeProjectPath ? (activeProjectName || 'Project') : (providerId ? 'Local key' : 'No provider')}</span>
           </div>
         </form>
       </div>

@@ -15,6 +15,7 @@ import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ReactNod
 import Markdown, { type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CheckIcon, CopyIcon } from './icons';
+import { FileTypeIcon } from './FileTypeIcon';
 
 // Derived from react-markdown's own props rather than importing `unified`
 // directly: pnpm's strict layout does not hoist it into this package, and this
@@ -144,14 +145,18 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 function CodeBlock({ children, language }: { children: ReactNode; language: string | undefined }) {
   const text = useMemo(() => toText(children).replace(/\n$/, ''), [children]);
+  const lang = (language || '').trim();
   return (
     <div className="md-code">
       <div className="md-code-bar">
-        <span className="md-code-lang">{language ?? 'text'}</span>
-        <CopyButton text={text} label={language ? `Copy ${language} code` : 'Copy code'} />
+        <span className="md-code-lang inline-flex items-center gap-2">
+          {lang ? <FileTypeIcon path={lang} size={14} /> : null}
+          <span>{lang || 'text'}</span>
+        </span>
+        <CopyButton text={text} label={lang ? `Copy ${lang} code` : 'Copy code'} />
       </div>
       <pre>
-        <code className={language ? `language-${language}` : undefined}>{children}</code>
+        <code className={lang ? `language-${lang}` : undefined}>{children}</code>
       </pre>
     </div>
   );

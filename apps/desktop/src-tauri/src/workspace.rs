@@ -143,6 +143,93 @@ pub fn list_dir(project_root: &Path, path: &str) -> AppResult<Value> {
     Ok(json!({ "path": full.display().to_string(), "entries": entries }))
 }
 
+fn is_ignored_name(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | ".next"
+            | ".turbo"
+            | ".cache"
+            | "build"
+            | "coverage"
+    )
+}
+
+pub fn list_files(project_root: &Path, query: &str, max_results: usize) -> AppResult<Value> {
+    let root = fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let q = query.trim().to_lowercase();
+    let max = max_results.clamp(1, 200);
+    let mut out: Vec<Value> = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(root.clone(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        let read = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let mut items: Vec<_> = read.filter_map(|e| e.ok()).collect();
+        items.sort_by(|a, b| {
+            a.file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .cmp(&b.file_name().to_string_lossy().to_lowercase())
+        });
+
+        for item in items {
+            let name = item.file_name().to_string_lossy().to_string();
+            if is_ignored_name(&name) {
+                continue;
+            }
+            let path = item.path();
+            let meta = match item.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if meta.is_dir() {
+                if depth < 6 {
+                    stack.push((path, depth + 1));
+                }
+                if q.is_empty()
+                    || rel.to_lowercase().contains(&q)
+                    || name.to_lowercase().contains(&q)
+                {
+                    out.push(json!({ "path": rel, "name": name, "isDir": true }));
+                }
+            } else if meta.is_file()
+                && (q.is_empty()
+                    || rel.to_lowercase().contains(&q)
+                    || name.to_lowercase().contains(&q))
+            {
+                out.push(json!({ "path": rel, "name": name, "isDir": false, "size": meta.len() }));
+            }
+            if out.len() >= max {
+                break;
+            }
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+
+    out.sort_by(|a, b| {
+        let ad = a.get("isDir").and_then(|v| v.as_bool()).unwrap_or(false);
+        let bd = b.get("isDir").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ap = a.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let bp = b.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        ad.cmp(&bd).then(ap.to_lowercase().cmp(&bp.to_lowercase()))
+    });
+    out.truncate(max);
+    Ok(json!({ "entries": out }))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointRecord {

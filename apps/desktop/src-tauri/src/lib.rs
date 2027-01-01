@@ -206,6 +206,7 @@ pub fn run() {
             commands::open_data_dir,
             commands::workspace_read_file,
             commands::workspace_list_dir,
+            commands::workspace_list_files,
             commands::workspace_search,
             commands::workspace_write_file,
             commands::workspace_edit_file,
