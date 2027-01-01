@@ -86,7 +86,23 @@ export class ConversationStore {
           LIMIT ?`,
       )
       .all(limit) as unknown as ConversationRow[];
-    return rows.map(toConversation);
+    return rows.map((row) => {
+      const conversation = toConversation(row);
+      if (/^\[(Project memory|Conversation so far|Current request)\]/i.test(conversation.title)) {
+        const first = this.#db
+          .prepare(
+            `SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY rowid LIMIT 1`,
+          )
+          .get(row.id) as { content: string } | undefined;
+        if (first?.content) {
+          const marker = '[Current request]';
+          const idx = first.content.lastIndexOf(marker);
+          const source = idx !== -1 ? first.content.slice(idx + marker.length).trim() || first.content : first.content;
+          conversation.title = deriveTitle(source);
+        }
+      }
+      return conversation;
+    });
   }
 
   get(id: string): ConversationRecord | null {
@@ -107,13 +123,16 @@ export class ConversationStore {
   }): ConversationRecord {
     const existing = this.get(input.id);
     if (existing) {
+      // Older agent conversations were titled from wrapped context blocks.
+      const derived = input.titleFrom !== undefined ? deriveTitle(input.titleFrom) : null;
+      const needsRepair = derived !== null && (existing.title === 'New chat' || /^\[(Project memory|Conversation so far|Current request)\]/i.test(existing.title));
       this.#db
         .prepare(
           `UPDATE conversations
-              SET provider_id = ?, model = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+              SET provider_id = ?, model = ?, title = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
             WHERE id = ?`,
         )
-        .run(input.providerId, input.model, input.id);
+        .run(input.providerId, input.model, needsRepair ? derived : existing.title, input.id);
       return this.get(input.id) ?? existing;
     }
     this.#db

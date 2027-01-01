@@ -640,6 +640,8 @@ export type { LogLevel };
 
 export type AgentEvent =
   | { type: 'status'; sessionId: string; state: string; message?: string; step?: number; phase?: string; detail?: string }
+  | { type: 'todo'; sessionId: string; items: { id: string; title: string; status: 'pending' | 'active' | 'done' }[] }
+  | { type: 'question'; sessionId: string; questionId: string; questions: { id: string; question: string; options: string[] }[] }
   | { type: 'delta'; sessionId: string; text: string }
   | { type: 'reasoning_delta'; sessionId: string; text: string }
   | { type: 'tool_request'; sessionId: string; toolCallId: string; name: string; args: Record<string, unknown>; summary: string; requiresApproval: boolean }

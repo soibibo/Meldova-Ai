@@ -137,6 +137,8 @@ const handshake: Handler = (raw) => {
   agent = new AgentRunner({
     events: {
       status: (params) => transport?.notify(AgentNotifications.STATUS, params),
+      todo: (params) => transport?.notify(AgentNotifications.TODO, params),
+      question: (params) => transport?.notify(AgentNotifications.QUESTION, params),
       delta: (params) => {
         const pending = turnText.get(params.sessionId);
         if (pending) pending.text += params.text;
@@ -288,6 +290,18 @@ const chatCancel: Handler = (raw) => {
   return streams.cancel(streamId);
 };
 
+/** Agent prompts wrap the user's request in context blocks; titles and saved
+ *  user messages should use only the request itself. */
+function requestTextFromPrompt(prompt: string): string {
+  const marker = '[Current request]';
+  const idx = prompt.lastIndexOf(marker);
+  if (idx !== -1) {
+    const request = prompt.slice(idx + marker.length).trim();
+    if (request) return request;
+  }
+  return prompt;
+}
+
 const agentStart: Handler = async (raw) => {
   const parsed = AgentStartParams.safeParse(raw);
   if (!parsed.success) throw new RpcError(RPC_ERRORS.INVALID_PARAMS, 'Invalid agent request', parsed.error.issues);
@@ -296,19 +310,20 @@ const agentStart: Handler = async (raw) => {
   if (input.apiKey) addSecret(input.apiKey);
   let startedResult: any = null;
   await agent.start(input, (s) => { startedResult = s; });
+  const requestText = requestTextFromPrompt(input.prompt);
   // ensure conversation exists
   const conv = conversations.ensure({
     id: input.conversationId ?? startedResult.conversationId,
     providerId: input.providerId,
     model: startedResult.model,
-    titleFrom: input.prompt,
+    titleFrom: requestText,
   });
   turnText.set(startedResult.sessionId, { conversationId: conv.id, text: '' });
   {
     const prior = conversations.messages(conv.id);
     const last = prior[prior.length - 1];
-    if (!(last && last.role === 'user' && last.content === input.prompt)) {
-      conversations.append({ conversationId: conv.id, role: 'user', content: input.prompt });
+    if (!(last && last.role === 'user' && last.content === requestText)) {
+      conversations.append({ conversationId: conv.id, role: 'user', content: requestText });
     }
   }
   return { ...startedResult, conversationId: conv.id };

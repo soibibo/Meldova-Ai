@@ -13,7 +13,7 @@ import type { ConversationRecord, ModelSummary, ProviderConfig } from '@meldova/
 import { ipc, subscribeStream, subscribeAgent, agentStart, agentCancel, agentToolResult, workspaceReadFile, workspaceListDir, workspaceListFiles, workspaceSearch, workspaceWriteFile, workspaceEditFile, workspaceRunCommand, pickProjectFolder, workspaceUndo, toIpcError, type ChatStartRequest, type StreamEvent, type AgentEvent } from '../lib/ipc';
 import { chatReducer, emptyChat, type ChatMessage, type ChatActivity } from '../app/chatState';
 import { cn } from '../lib/cn';
-import { AlertIcon, CloseIcon, PlusIcon, SendIcon } from '../components/icons';
+import { AlertIcon, CloseIcon, FolderIcon, ImageIcon, PaperclipIcon, PlusIcon, SendIcon } from '../components/icons';
 import { MarkdownView } from '../components/Markdown';
 import { FileTypeIcon, fileExt } from '../components/FileTypeIcon';
 import { SelectMenu } from '../components/SelectMenu';
@@ -489,7 +489,10 @@ export default function Chat() {
   });
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
-  const [attachments, setAttachments] = useState<{id:string; name:string; dataUrl:string; type:string}[]>([]);
+  const [attachments, setAttachments] = useState<{id:string; name:string; dataUrl:string; type:string; kind?: 'image' | 'file' | 'folder'; content?: string; path?: string}[]>([]);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
+  const filesRef = useRef<HTMLInputElement>(null);
   type MentionItem = { path: string; name: string; isDir: boolean };
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
@@ -545,6 +548,11 @@ export default function Chat() {
   const [agentStatus, setAgentStatus] = useState<string>('');
   const [agentPhase, setAgentPhase] = useState<string>('');
   const [agentPhaseSteps, setAgentPhaseSteps] = useState<{ phase: string; message: string; at: number }[]>([]);
+  const [todoItems, setTodoItems] = useState<{ id: string; title: string; status: 'pending' | 'active' | 'done' }[]>([]);
+  const [todoOpen, setTodoOpen] = useState(true);
+  const [planQuestions, setPlanQuestions] = useState<{ sessionId: string; questionId: string; questions: { id: string; question: string; options: string[] }[] } | null>(null);
+  const [questionAnswers, setQuestionAnswers] = useState<Record<string, string>>({});
+  const [questionSending, setQuestionSending] = useState(false);
   const readPathsRef = useRef<Set<string>>(new Set());
   const editedPathsRef = useRef<Set<string>>(new Set());
   const lastPromptRef = useRef<string>('');
@@ -722,6 +730,29 @@ export default function Chat() {
         dispatch({ type: 'delta', streamId: event.sessionId, text: event.text });
       } else if (event.type === 'reasoning_delta') {
         dispatch({ type: 'reasoning_delta', streamId: event.sessionId, text: (event as any).text || '' });
+      } else if (event.type === 'question') {
+        const qs = Array.isArray(event.questions)
+          ? event.questions
+              .filter((q) => q && typeof q.id === 'string' && typeof q.question === 'string')
+              .map((q) => ({ id: q.id, question: q.question, options: Array.isArray(q.options) ? q.options.filter((o) => typeof o === 'string') : [] }))
+          : [];
+        if (qs.length > 0 && typeof event.questionId === 'string') {
+          setPlanQuestions({ sessionId: event.sessionId, questionId: event.questionId, questions: qs });
+          setQuestionAnswers({});
+          setQuestionSending(false);
+        }
+      } else if (event.type === 'todo') {
+        const items = Array.isArray(event.items)
+          ? event.items
+              .filter((item) => item && typeof item.id === 'string' && typeof item.title === 'string')
+              .map((item) => ({ id: item.id, title: item.title, status: item.status === 'done' || item.status === 'active' ? item.status : 'pending' as const }))
+          : [];
+        setTodoItems(items);
+        if (items.length > 0) {
+          const allDone = items.every((i) => i.status === 'done');
+          if (allDone) setTodoOpen(false);
+          else setTodoOpen(true);
+        }
       } else if (event.type === 'status') {
         const msg = event.message || event.state || '';
         const phase = String((event as any).phase || event.state || '');
@@ -841,6 +872,7 @@ export default function Chat() {
         setAgentSessionId(null);
         setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
+        setPlanQuestions(null);
         setAgentPhase(event.cancelled ? 'cancelled' : 'report');
         window.setTimeout(() => {
           try { updateProjectMemoryFromRun(activeProjectPathRef.current, lastPromptRef.current, stateRef.current.messages); } catch {}
@@ -855,6 +887,7 @@ export default function Chat() {
         setAgentSessionId(null);
         setPendingTool(null); pendingToolRunRef.current = null;
         setAgentStatus('');
+        setPlanQuestions(null);
         setAgentPhase('error');
         window.setTimeout(() => {
           try { updateProjectMemoryFromRun(activeProjectPathRef.current, lastPromptRef.current, stateRef.current.messages, event.message); } catch {}
@@ -962,6 +995,18 @@ export default function Chat() {
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
   }, [projectPickerOpen]);
+
+  useEffect(() => {
+    if (!attachMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const el = attachMenuRef.current;
+      if (el && !el.contains(e.target as Node)) setAttachMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setAttachMenuOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [attachMenuOpen]);
 
   useEffect(() => {
     if (!actionsOpen) return;
@@ -1126,8 +1171,14 @@ export default function Chat() {
           if (!activeProjectPath) throw new Error('Select a project in Chat first (use + to add a folder).');
           readPathsRef.current = new Set();
           editedPathsRef.current = new Set();
+          setTodoItems([]);
+          setTodoOpen(true);
           setAgentPhase('plan');
           setAgentPhaseSteps([{ phase: 'plan', message: 'Starting agent...', at: Date.now() }]);
+          setTodoItems([]);
+          setPlanQuestions(null);
+          setQuestionAnswers({});
+          setQuestionSending(false);
           setAgentSessionId('pending');
           const agentMode = chatMode === 'plan' ? 'plan' : (accessMode === 'full-access' ? 'full-access' : 'auto-edit');
 
@@ -1233,12 +1284,45 @@ export default function Chat() {
 
   const addImages = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const reads = await Promise.all(Array.from(files).slice(0, 4).map((file) => new Promise<{id:string;name:string;dataUrl:string;type:string}>((resolve) => {
+    const reads = await Promise.all(Array.from(files).slice(0, 4).map((file) => new Promise<{id:string;name:string;dataUrl:string;type:string;kind:'image'}>((resolve) => {
       const reader = new FileReader();
-      reader.onload = () => resolve({ id: Math.random().toString(36).slice(2), name: file.name, dataUrl: String(reader.result || ''), type: file.type || 'image/*' });
+      reader.onload = () => resolve({ id: Math.random().toString(36).slice(2), name: file.name, dataUrl: String(reader.result || ''), type: file.type || 'image/*', kind: 'image' });
       reader.readAsDataURL(file);
     })));
-    setAttachments((prev) => [...prev, ...reads].slice(0, 6));
+    setAttachments((prev) => [...prev, ...reads].slice(0, 8));
+  }, []);
+
+  const addFiles = useCallback(async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const list = Array.from(files).slice(0, 6);
+    const images = list.filter((f) => (f.type || '').startsWith('image/'));
+    if (images.length > 0) {
+      const dt = new DataTransfer();
+      images.forEach((f) => dt.items.add(f));
+      await addImages(dt.files);
+    }
+    const others = list.filter((f) => !(f.type || '').startsWith('image/'));
+    if (others.length === 0) return;
+    const reads = await Promise.all(others.map((file) => new Promise<{id:string;name:string;dataUrl:string;type:string;kind:'file';content:string}>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ id: Math.random().toString(36).slice(2), name: file.name, dataUrl: '', type: file.type || 'text/plain', kind: 'file', content: clipText(String(reader.result || ''), 60000) });
+      reader.onerror = () => resolve({ id: Math.random().toString(36).slice(2), name: file.name, dataUrl: '', type: file.type || 'text/plain', kind: 'file', content: '(could not read file)' });
+      reader.readAsText(file);
+    })));
+    setAttachments((prev) => [...prev, ...reads].slice(0, 8));
+  }, [addImages]);
+
+  const addFolder = useCallback(async () => {
+    try {
+      const picked = await pickProjectFolder();
+      if (!picked) return;
+      const path = picked.trim();
+      if (!path) return;
+      const name = path.split(/[/\\]/).filter(Boolean).pop() || path;
+      setAttachments((prev) => [...prev, { id: Math.random().toString(36).slice(2), name, dataUrl: '', type: 'folder', kind: 'folder' as const, path }].slice(0, 8));
+    } catch (err) {
+      setError(toIpcError(err).message);
+    }
   }, []);
 
   const onSubmit = () => {
@@ -1248,17 +1332,43 @@ export default function Chat() {
     const providerDefaultModel = providers.find((p) => p.id === providerId)?.defaultModel?.trim() || '';
     const resolvedModel = (model || '').trim() || providerDefaultModel || null;
     const caps = (providerId && resolvedModel) ? readModelCaps(providerId, resolvedModel) : { vision: true, reasoning: true };
-    const useAttachments = caps.vision ? attachments : [];
-    if (!caps.vision && attachments.length > 0) {
+    const imageAttachments = attachments.filter((a) => (a.kind ?? 'image') === 'image');
+    const useAttachments = caps.vision ? imageAttachments : [];
+    if (!caps.vision && imageAttachments.length > 0) {
       setError('Image is disabled for this model. Enable Vision for this model in Providers.');
     }
-    const finalText = trimmedBase;
+    const extraBlocks = attachments
+      .filter((a) => a.kind === 'file' || a.kind === 'folder')
+      .map((a) => (a.kind === 'folder' ? `[Attached folder: ${a.path || a.name}]` : `[Attached file: ${a.name}]\n${a.content || ''}`));
+    const finalText = [trimmedBase, ...extraBlocks].filter(Boolean).join('\n\n');
     const atts = useAttachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl, type: a.type }));
     setDraft('');
     setAttachments([]);
     setMentionOpen(false);
     void sendTurn(finalText, history, atts);
   };
+
+  const submitQuestions = useCallback(async (skip: boolean) => {
+    if (!planQuestions || questionSending) return;
+    setQuestionSending(true);
+    try {
+      const answers: Record<string, string> = {};
+      if (!skip) {
+        for (const q of planQuestions.questions) {
+          const answer = (questionAnswers[q.id] || '').trim();
+          if (answer) answers[q.id] = answer;
+        }
+      }
+      await agentToolResult({ sessionId: planQuestions.sessionId, toolCallId: planQuestions.questionId, approved: true, result: { answers } });
+      setPlanQuestions(null);
+      setQuestionAnswers({});
+      setAgentStatus('Creating a todo plan...');
+    } catch (err) {
+      setError(toIpcError(err).message);
+    } finally {
+      setQuestionSending(false);
+    }
+  }, [planQuestions, questionAnswers, questionSending]);
 
   const stop = () => {
     if (agentSessionId) {
@@ -1477,9 +1587,6 @@ export default function Chat() {
                         style={{ color: isActive ? 'var(--text)' : 'var(--text-muted)' }}
                       >
                         {conversation.title}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[10.5px]" style={{ color: 'var(--text-faint)' }}>
-                        {conversation.model || conversation.providerId || 'Conversation'}
                       </span>
                     </button>
                     <button
@@ -1863,71 +1970,206 @@ export default function Chat() {
           )}
         </div>
 
-        {(agentPhaseSteps.length > 0 || agentStatus) && (() => {
-          const steps = [
-            { id: 'plan', label: 'Plan' },
-            { id: 'inspect', label: 'Inspect' },
-            { id: 'edit', label: 'Edit' },
-            { id: 'verify', label: 'Verify' },
-            { id: 'report', label: 'Report' },
-          ];
+        {chatMode === 'plan' && planQuestions && (
+          <div className="px-4 pb-2">
+            <div
+              className="mx-auto max-w-[820px] overflow-hidden rounded-[18px] border"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--accent) 40%, var(--border-subtle))',
+                background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 97%, transparent), color-mix(in srgb, var(--bg-panel) 82%, transparent))',
+                boxShadow: 'var(--shadow-md)',
+              }}
+            >
+              <div className="flex items-center gap-3 px-4 pb-1 pt-3.5">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L4 21l1.4-4.6A8.5 8.5 0 1 1 21 12z" />
+                    <path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.2 1-1.2 1.8M12 16.5h.01" />
+                  </svg>
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--text)' }}>A few questions before planning</div>
+                  <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-faint)' }}>Your answers shape the todo plan. Pick an option or type your own.</div>
+                </div>
+              </div>
+              <div className="flex flex-col gap-3 px-4 pb-3 pt-2">
+                {planQuestions.questions.map((q, idx) => {
+                  const answer = questionAnswers[q.id] || '';
+                  return (
+                    <div key={q.id} className="rounded-[13px] border px-3 py-2.5" style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--bg-input) 55%, transparent)' }}>
+                      <div className="flex items-start gap-2.5">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] tabular-nums" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>{idx + 1}</span>
+                        <div className="min-w-0 flex-1 text-[12.5px] font-medium leading-5" style={{ color: 'var(--text)' }}>{q.question}</div>
+                      </div>
+                      {q.options.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5 pl-7">
+                          {q.options.map((opt) => {
+                            const selected = answer === opt;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => setQuestionAnswers((prev) => ({ ...prev, [q.id]: selected ? '' : opt }))}
+                                className="rounded-full border px-2.5 py-1 text-[11.5px] transition-colors"
+                                style={{
+                                  borderColor: selected ? 'color-mix(in srgb, var(--accent) 60%, transparent)' : 'var(--border)',
+                                  background: selected ? 'var(--accent-soft)' : 'transparent',
+                                  color: selected ? 'var(--accent)' : 'var(--text-muted)',
+                                }}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="mt-2 pl-7">
+                        <input
+                          type="text"
+                          value={answer}
+                          onChange={(e) => setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                          placeholder="Type your answer..."
+                          aria-label={q.question}
+                          className="h-8 w-full rounded-[9px] border bg-transparent px-2.5 text-[12px] outline-none placeholder:text-[var(--text-faint)]"
+                          style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-end gap-2 border-t px-4 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  disabled={questionSending}
+                  onClick={() => void submitQuestions(true)}
+                  className="h-8 rounded-full border px-3.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)', background: 'transparent' }}
+                >
+                  Skip
+                </button>
+                <button
+                  type="button"
+                  disabled={questionSending}
+                  onClick={() => void submitQuestions(false)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full px-4 text-[12px] font-semibold transition-opacity disabled:opacity-50"
+                  style={{ background: 'var(--accent)', color: 'white' }}
+                >
+                  {questionSending && <span className="inline-block h-3 w-3 animate-spin rounded-full border-[1.5px] border-white/40 border-t-white" />}
+                  Send answers
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {chatMode === 'plan' && (todoItems.length > 0 || agentPhaseSteps.length > 0 || agentStatus) && (() => {
+          const total = todoItems.length;
+          const doneCount = todoItems.filter((t) => t.status === 'done').length;
+          const allDone = total > 0 && doneCount === total;
+          const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
           const cur = (agentPhase || '').toLowerCase();
-          const mapped = cur === 'thinking' ? 'plan' : cur === 'tool' ? 'inspect' : cur;
-          const finished = mapped === 'report' || mapped === 'cancelled' || mapped === 'error';
-          const curIdx = Math.max(0, steps.findIndex((s) => s.id === mapped));
-          const doneCount = finished ? steps.length : curIdx;
-          const pct = finished ? 100 : Math.min(100, Math.round(((curIdx + 0.5) / steps.length) * 100));
+          const running = !allDone && (streaming || send.kind === 'sending' || (cur !== '' && cur !== 'report' && cur !== 'error' && cur !== 'cancelled'));
+          const activeItem = todoItems.find((t) => t.status === 'active');
           return (
             <div className="px-4 pb-2">
-              <details open className="group mx-auto max-w-[820px] overflow-hidden rounded-[14px] border" style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--bg-panel) 80%, transparent)' }}>
-                <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
-                  <span className="shrink-0" style={{ color: 'var(--text-faint)' }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <div
+                className="mx-auto max-w-[820px] overflow-hidden rounded-[18px] border"
+                style={{
+                  borderColor: allDone ? 'color-mix(in srgb, var(--ok) 35%, var(--border-subtle))' : 'var(--border-subtle)',
+                  background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 96%, transparent), color-mix(in srgb, var(--bg-panel) 78%, transparent))',
+                  boxShadow: 'var(--shadow-md)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setTodoOpen((v) => !v)}
+                  className="flex w-full items-center gap-3 px-4 pb-3 pt-3.5 text-left"
+                >
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M9 6h11M9 12h11M9 18h11" />
                       <path d="m3.5 6 1.2 1.2L6.8 5" />
                       <path d="m3.5 12 1.2 1.2 2.1-2.2" />
                       <path d="m3.5 18 1.2 1.2 2.1-2.2" />
                     </svg>
                   </span>
-                  <span className="shrink-0 text-[12.5px] font-medium" style={{ color: 'var(--text)' }}>Agent progress</span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-faint)' }}>· {doneCount}/{steps.length}</span>
-                  <span className="ml-auto min-w-0 truncate text-[11.5px]" style={{ color: 'var(--text-muted)' }}>{agentStatus || 'Working...'}</span>
-                  <svg className="shrink-0 transition-transform group-open:rotate-180" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{ color: 'var(--text-faint)' }}><path d="m6 9 6 6 6-6"/></svg>
-                </summary>
-                <div className="h-[2px] w-full" style={{ background: 'var(--border-subtle)' }} aria-hidden="true">
-                  <div className="h-full rounded-r-full transition-all duration-500 ease-out" style={{ width: `${pct}%`, background: 'var(--accent)' }} />
-                </div>
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
-                  {steps.map((s, idx) => {
-                    const done = finished || idx < curIdx;
-                    const active = !finished && idx === curIdx;
-                    return (
-                      <span key={s.id} className="inline-flex items-center gap-1.5 text-[12px]">
-                        <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                          {done ? (
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--ok)' }}><path d="m5 12.5 4.2 4.2L19 7" /></svg>
-                          ) : active ? (
-                            <span className="inline-block h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
-                          ) : (
-                            <span className="inline-block h-[7px] w-[7px] rounded-full border" style={{ borderColor: 'var(--border-strong)' }} />
-                          )}
-                        </span>
-                        <span className="font-medium" style={{ color: active ? 'var(--accent)' : done ? 'var(--text-muted)' : 'var(--text-faint)' }}>{s.label}</span>
-                      </span>
-                    );
-                  })}
-                </div>
-                {agentPhaseSteps.length > 0 && (
-                  <div className="max-h-24 overflow-auto border-t px-4 py-2 font-mono text-[11px] leading-[1.75]" style={{ borderColor: 'var(--border-subtle)' }}>
-                    {agentPhaseSteps.slice(-6).map((s, i) => (
-                      <div key={i} className="flex items-baseline gap-2.5">
-                        <span className="shrink-0 tabular-nums" style={{ color: 'var(--text-faint)' }}>{new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-                        <span className="min-w-0 truncate" style={{ color: 'var(--text-muted)' }}>{s.message}</span>
-                      </div>
-                    ))}
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="text-[13px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--text)' }}>Todo plan</span>
+                    {total > 0 && (
+                      <span className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium tabular-nums" style={{ background: 'var(--bg-hover)', color: allDone ? 'var(--ok)' : 'var(--text-muted)' }}>{doneCount}/{total}</span>
+                    )}
+                  </div>
+                  <span className="flex min-w-0 shrink items-center gap-1.5 text-[11.5px]" style={{ color: allDone ? 'var(--ok)' : 'var(--text-muted)' }}>
+                    {running && <span className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />}
+                    <span className="truncate">{allDone ? 'Plan complete' : (activeItem?.title || agentStatus || 'Working...')}</span>
+                  </span>
+                  <svg className={cn('shrink-0 transition-transform', todoOpen ? 'rotate-180' : '')} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" style={{ color: 'var(--text-faint)' }}><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                {total > 0 && (
+                  <div className="h-[3px] w-full" style={{ background: 'var(--border-subtle)' }} aria-hidden="true">
+                    <div className="h-full rounded-r-full transition-all duration-500 ease-out" style={{ width: `${pct}%`, background: 'linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--ok)))' }} />
                   </div>
                 )}
-              </details>
+                {todoOpen && (
+                  <ol className="flex flex-col gap-0.5 px-2.5 py-2.5">
+                    {total === 0 ? (
+                      <li className="flex items-center gap-3 rounded-[11px] px-2.5 py-2">
+                        <span className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.75px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
+                        <span className="min-w-0 flex-1 truncate text-[12.5px] leading-5" style={{ color: 'var(--text-muted)' }}>{agentStatus || 'Planning the task...'}</span>
+                      </li>
+                    ) : todoItems.map((item, idx) => {
+                      const done = item.status === 'done';
+                      const active = item.status === 'active';
+                      return (
+                        <li
+                          key={item.id}
+                          className="flex items-center gap-3 rounded-[11px] px-2.5 py-2 transition-colors"
+                          style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 55%, transparent)' : 'transparent' }}
+                        >
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                            {done ? (
+                              <span className="flex h-4 w-4 items-center justify-center rounded-full" style={{ background: 'var(--ok)' }}>
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7" /></svg>
+                              </span>
+                            ) : active ? (
+                              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.75px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
+                            ) : (
+                              <span className="inline-block h-3.5 w-3.5 rounded-full border" style={{ borderColor: 'var(--border-strong)' }} />
+                            )}
+                          </span>
+                          <span
+                            className={cn('min-w-0 flex-1 truncate text-[12.5px] leading-5', active && 'font-medium')}
+                            style={{ color: done ? 'var(--text-faint)' : active ? 'var(--text)' : 'var(--text-muted)', textDecoration: done ? 'line-through' : 'none' }}
+                          >
+                            {item.title}
+                          </span>
+                          {active && (
+                            <span className="shrink-0 text-[9.5px] font-semibold uppercase tracking-[0.09em]" style={{ color: 'var(--accent)' }}>In progress</span>
+                          )}
+                          <span className="hidden shrink-0 font-mono text-[10.5px] tabular-nums sm:block" style={{ color: 'var(--text-faint)' }}>{String(idx + 1).padStart(2, '0')}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                {agentPhaseSteps.length > 0 && (
+                  <details className="group border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2 text-[11px] [&::-webkit-details-marker]:hidden" style={{ color: 'var(--text-faint)' }}>
+                      <span>Activity log</span>
+                      <svg className="shrink-0 transition-transform group-open:rotate-180" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </summary>
+                    <div className="max-h-24 overflow-auto px-4 pb-2.5 font-mono text-[11px] leading-[1.75]">
+                      {agentPhaseSteps.slice(-6).map((s, i) => (
+                        <div key={i} className="flex items-baseline gap-2.5">
+                          <span className="shrink-0 tabular-nums" style={{ color: 'var(--text-faint)' }}>{new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                          <span className="min-w-0 truncate" style={{ color: 'var(--text-muted)' }}>{s.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
             </div>
           );
         })()}
@@ -1984,8 +2226,12 @@ export default function Chat() {
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 px-4 pt-3">
                 {attachments.map((a) => (
-                  <div key={a.id} className="flex items-center gap-2 rounded-[10px] border px-2 py-1" style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }}>
-                    {a.dataUrl ? <img src={a.dataUrl} alt={a.name} className="h-8 w-8 rounded object-cover" /> : null}
+                  <div key={a.id} className="flex items-center gap-2 rounded-[10px] border px-2 py-1" style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }} title={a.path || a.name}>
+                    {a.kind === 'folder'
+                      ? <span className="flex h-8 w-8 items-center justify-center rounded" style={{ background: 'var(--bg-hover)', color: 'var(--text-muted)' }}><FolderIcon size={16} /></span>
+                      : a.kind === 'file'
+                        ? <span className="flex h-8 w-8 items-center justify-center rounded" style={{ background: 'var(--bg-hover)', color: 'var(--text-muted)' }}><PaperclipIcon size={16} /></span>
+                        : (a.dataUrl ? <img src={a.dataUrl} alt={a.name} className="h-8 w-8 rounded object-cover" /> : null)}
                     <span className="max-w-[160px] truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{a.name}</span>
                     <button type="button" className="text-[10px]" style={{ color: 'var(--text-faint)' }} onClick={() => setAttachments((prev)=>prev.filter((x)=>x.id!==a.id))}>×</button>
                   </div>
@@ -2058,18 +2304,60 @@ export default function Chat() {
             <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 <input ref={attachRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void addImages(e.target.files); e.target.value = ''; }} />
-                <button
-                  type="button"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)]"
-                  style={{ color: 'var(--text-muted)' }}
-                  title="Attach image"
-                  aria-label="Attach image"
-                  onClick={() => attachRef.current?.click()}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                    <path d="M12 5v14M5 12h14"/>
-                  </svg>
-                </button>
+                <input ref={filesRef} type="file" multiple className="hidden" onChange={(e) => { void addFiles(e.target.files); e.target.value = ''; }} />
+                <div className="relative shrink-0" ref={attachMenuRef}>
+                  <button
+                    type="button"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: attachMenuOpen ? 'var(--text)' : 'var(--text-muted)', background: attachMenuOpen ? 'var(--bg-hover)' : 'transparent' }}
+                    title="Add attachment"
+                    aria-label="Add attachment"
+                    aria-haspopup="menu"
+                    aria-expanded={attachMenuOpen}
+                    onClick={() => setAttachMenuOpen((v) => !v)}
+                  >
+                    <PlusIcon size={18} />
+                  </button>
+                  {attachMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Attachment options"
+                      className="absolute bottom-full left-0 z-30 mb-2 w-[204px] overflow-hidden rounded-[14px] border p-1.5"
+                      style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)' }}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-3 rounded-[10px] border px-3 py-2.5 text-left text-[13.5px] transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ borderColor: 'color-mix(in srgb, var(--accent) 55%, transparent)', color: 'var(--text)' }}
+                        onClick={() => { setAttachMenuOpen(false); attachRef.current?.click(); }}
+                      >
+                        <ImageIcon size={18} />
+                        <span>Upload images</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-3 rounded-[10px] border border-transparent px-3 py-2.5 text-left text-[13.5px] transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ color: 'var(--text)' }}
+                        onClick={() => { setAttachMenuOpen(false); filesRef.current?.click(); }}
+                      >
+                        <PaperclipIcon size={18} />
+                        <span>Attach files</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-3 rounded-[10px] border border-transparent px-3 py-2.5 text-left text-[13.5px] transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ color: 'var(--text)' }}
+                        onClick={() => { setAttachMenuOpen(false); void addFolder(); }}
+                      >
+                        <FolderIcon size={18} />
+                        <span>Attach folder</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <SelectMenu
                   ariaLabel="Mode"

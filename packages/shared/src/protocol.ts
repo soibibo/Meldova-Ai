@@ -172,6 +172,8 @@ export const StreamNotifications = {
 
 export const AgentNotifications = {
   STATUS: 'agent.status',
+  TODO: 'agent.todo',
+  QUESTION: 'agent.question',
   DELTA: 'agent.delta',
   REASONING_DELTA: 'agent.reasoning_delta',
   TOOL_REQUEST: 'agent.tool_request',
@@ -350,6 +352,33 @@ export const AgentReasoningDeltaParams = z.object({
   text: z.string(),
 });
 export type AgentReasoningDeltaParams = z.infer<typeof AgentReasoningDeltaParams>;
+
+export const AgentTodoItem = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.enum(['pending', 'active', 'done']),
+});
+export type AgentTodoItem = z.infer<typeof AgentTodoItem>;
+
+export const AgentTodoParams = z.object({
+  sessionId: z.string(),
+  items: z.array(AgentTodoItem),
+});
+export type AgentTodoParams = z.infer<typeof AgentTodoParams>;
+
+export const AgentQuestionItem = z.object({
+  id: z.string(),
+  question: z.string(),
+  options: z.array(z.string()),
+});
+export type AgentQuestionItem = z.infer<typeof AgentQuestionItem>;
+
+export const AgentQuestionParams = z.object({
+  sessionId: z.string(),
+  questionId: z.string(),
+  questions: z.array(AgentQuestionItem),
+});
+export type AgentQuestionParams = z.infer<typeof AgentQuestionParams>;
 
 export const AgentPhase = z.enum(['plan', 'inspect', 'edit', 'verify', 'report', 'thinking', 'tool', 'error']);
 export type AgentPhase = z.infer<typeof AgentPhase>;
