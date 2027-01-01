@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { ptyCreate, ptyKill, ptyResize, ptyWrite, subscribePty } from '../lib/ipc';
+import { ptyCreate, ptyKill, ptyResize, ptyWrite, subscribePty, ipc } from '../lib/ipc';
 
 type Tab = { id: string; title: string; term: XTerm; fit: FitAddon };
 
@@ -78,6 +78,7 @@ export default function Terminal() {
             </div>
           ))}
         </div>
+        <button className="btn btn-secondary h-8" onClick={() => { const p = localStorage.getItem('meldova.activeProject'); let cwd: string | null = null; try { const projects = JSON.parse(localStorage.getItem('meldova.projects') || '[]'); cwd = (Array.isArray(projects) ? projects : []).find((x:any)=>x?.id===p)?.path ?? null; } catch {} void ipc.openNativeTerminal(cwd).catch(() => {}); }}>Open native terminal</button>
         <button className="btn btn-secondary h-8" onClick={() => void makeTab()}>New tab</button>
       </div>
       <div className="min-h-0 flex-1 bg-[#0b0d10] p-2">

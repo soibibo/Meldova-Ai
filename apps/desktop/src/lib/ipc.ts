@@ -37,6 +37,7 @@ export const Command = {
   secretHas: 'secret_has',
   databasePath: 'database_path',
   openDataDir: 'open_data_dir',
+  openNativeTerminal: 'open_native_terminal',
   providerList: 'provider_list',
   providerSave: 'provider_save',
   providerRemove: 'provider_remove',
@@ -107,6 +108,7 @@ export interface IpcBackend {
   [Command.secretHas](req: SecretRequest): Promise<boolean>;
   [Command.databasePath](): Promise<string>;
   [Command.openDataDir](): Promise<void>;
+  [Command.openNativeTerminal](cwd?: string | null): Promise<void>;
   [Command.providerList](): Promise<ProviderConfig[]>;
   [Command.providerSave](req: ProviderSaveRequest): Promise<ProviderConfig>;
   [Command.providerRemove](id: string): Promise<{ removed: boolean }>;
@@ -297,6 +299,7 @@ function tauriBackend(): IpcBackend {
     [Command.secretHas]: (req) => invoke(Command.secretHas, { req }),
     [Command.databasePath]: () => invoke(Command.databasePath),
     [Command.openDataDir]: () => invoke(Command.openDataDir),
+    [Command.openNativeTerminal]: (cwd) => invoke(Command.openNativeTerminal, { cwd: cwd ?? null }),
     [Command.providerList]: async () => parseProviders(await invoke(Command.providerList)),
     [Command.providerSave]: async (req) =>
       parseProvider(await invoke(Command.providerSave, { req })),
@@ -509,6 +512,7 @@ export function mockBackend(overrides: Partial<IpcBackend> = {}): IpcBackend {
     [Command.secretHas]: async (req) => secrets.has(account(req)),
     [Command.databasePath]: async () => 'C:\\mock\\meldova.db',
     [Command.openDataDir]: async () => undefined,
+    [Command.openNativeTerminal]: async () => undefined,
     [Command.providerList]: async () => [...providers.values()],
     [Command.providerSave]: async (req) => upsert(req),
     [Command.providerRemove]: async (id) => {
@@ -614,6 +618,7 @@ export const ipc = {
   secretHas: (req: SecretRequest) => getBackend()[Command.secretHas](req),
   databasePath: () => getBackend()[Command.databasePath](),
   openDataDir: () => getBackend()[Command.openDataDir](),
+  openNativeTerminal: (cwd?: string | null) => getBackend()[Command.openNativeTerminal](cwd),
   providerList: () => getBackend()[Command.providerList](),
   providerSave: (req: ProviderSaveRequest) => getBackend()[Command.providerSave](req),
   providerRemove: (id: string) => getBackend()[Command.providerRemove](id),

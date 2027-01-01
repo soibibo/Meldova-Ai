@@ -37,10 +37,18 @@ export interface ChatMessage {
   cancelled: boolean;
 }
 
+export interface ChatUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 export interface ChatState {
   messages: ChatMessage[];
   /** The stream currently feeding the last assistant message, if any. */
   activeStreamId: string | null;
+  /** Cumulative usage for this chat session (best-effort). */
+  usage: ChatUsage;
 }
 
 export type ChatAction =
@@ -52,11 +60,11 @@ export type ChatAction =
   | { type: 'delta'; streamId: string; text: string }
   | { type: 'activity-add'; streamId: string; activity: ChatActivity }
   | { type: 'activity-update'; streamId: string; id: string; patch: Partial<ChatActivity> }
-  | { type: 'finish'; streamId: string; cancelled: boolean; finishReason?: string | null }
+  | { type: 'finish'; streamId: string; cancelled: boolean; finishReason?: string | null; usage?: { inputTokens?: number | null; outputTokens?: number | null } | null }
   | { type: 'error'; streamId: string; code: string; message: string; retryAfterMs: number | null }
   | { type: 'cancel-requested' };
 
-export const emptyChat: ChatState = { messages: [], activeStreamId: null };
+export const emptyChat: ChatState = { messages: [], activeStreamId: null, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
 
 /** Find the assistant message fed by a stream id, by position of the turn. */
 function streamingIndex(state: ChatState): number {
@@ -75,13 +83,14 @@ function canAcceptStream(state: ChatState, streamId: string): boolean {
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case 'reset':
-      return { messages: action.messages, activeStreamId: null };
+      return { messages: action.messages, activeStreamId: null, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
     case 'append':
       return { ...state, messages: [...state.messages, action.message] };
 
     case 'send':
       // A new turn starts with the user message and an empty assistant bubble.
       return {
+        ...state,
         activeStreamId: null,
         messages: [
           ...state.messages,
@@ -91,6 +100,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
     case 'started':
       return {
+        ...state,
         activeStreamId: action.streamId,
         messages: [
           ...state.messages,
@@ -166,12 +176,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...target,
           streaming: false,
           cancelled: false,
-          error: { code: 'empty_response', message: `No response received from the model${reason}. Check the selected model name, provider base URL, and API key (Settings → Providers → Test connection).`, retryAfterMs: null },
+          error: { code: 'empty_response', message: `No response received from the model${reason}. Check the selected model name, provider base URL, and API key (Settings -> Providers -> Test connection).`, retryAfterMs: null },
         };
       } else {
         updated[index] = { ...target, streaming: false, cancelled: action.cancelled };
       }
-      return { messages: updated, activeStreamId: null };
+      const inTok = Math.max(0, Number(action.usage?.inputTokens ?? 0) || 0);
+      const outTok = Math.max(0, Number(action.usage?.outputTokens ?? 0) || 0);
+      const usage = (inTok || outTok)
+        ? {
+            inputTokens: state.usage.inputTokens + inTok,
+            outputTokens: state.usage.outputTokens + outTok,
+            totalTokens: state.usage.totalTokens + inTok + outTok,
+          }
+        : state.usage;
+      return { ...state, messages: updated, activeStreamId: null, usage };
     }
 
     case 'error': {
@@ -187,7 +206,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         streaming: false,
         error: { code: action.code, message: action.message, retryAfterMs: action.retryAfterMs },
       };
-      return { messages: updated, activeStreamId: null };
+      return { ...state, messages: updated, activeStreamId: null };
     }
 
     case 'cancel-requested': {

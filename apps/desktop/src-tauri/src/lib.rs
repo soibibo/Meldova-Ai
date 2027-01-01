@@ -211,6 +211,7 @@ pub fn run() {
             commands::workspace_edit_file,
             commands::workspace_run_command,
             commands::workspace_checkpoint,
+            commands::open_native_terminal,
             commands::workspace_undo,
             commands::workspace_fetch_url,
             commands::agent_start,

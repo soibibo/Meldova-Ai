@@ -47,8 +47,8 @@ export interface RouteDef {
 export const ROUTES: readonly RouteDef[] = [
   {
     id: 'chat',
-    label: 'Chat',
-    hint: 'Talk to any model with your own key',
+    label: 'Build',
+    hint: 'Bring your own api key',
     phase: 1,
     available: true,
     icon: ChatIcon,

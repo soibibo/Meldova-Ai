@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { RAIL_GROUPS, ROUTES, type RouteId } from '../app/routes';
 import { routeHref } from '../app/router';
 import { cn } from '../lib/cn';
+import { AsciiLogo } from './AsciiLogo';
 
 interface RailProps {
   active: RouteId;
@@ -24,15 +25,10 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
         borderColor: 'var(--border)',
       }}
     >
-      <div className="mb-5 mt-1 flex flex-col items-center gap-2">
-        <img
-          src="/logo.png"
-          alt="Meldova"
-          title="Meldova"
-          className="h-9 w-9 rounded-[10px] object-cover"
-          draggable={false}
-        />
+      <div className="mb-4 mt-1">
+        <AsciiLogo size={30} />
       </div>
+
 
       <div className="flex w-full flex-1 flex-col gap-1">
         {RAIL_GROUPS.map((group, groupIndex) => (
@@ -91,13 +87,7 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
                         style={{ background: 'var(--accent)' }}
                       />
                     )}
-                    {!route.available && !isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
-                        style={{ background: 'var(--border-strong)' }}
-                      />
-                    )}
+
                   </a>
                 );
               })}

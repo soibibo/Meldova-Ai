@@ -16,6 +16,7 @@ import { cn } from '../lib/cn';
 import { AlertIcon, CloseIcon, PlusIcon, SendIcon } from '../components/icons';
 import { MarkdownView } from '../components/Markdown';
 import { SelectMenu } from '../components/SelectMenu';
+import { TerminalPanel } from '../components/TerminalPanel';
 import hljs from 'highlight.js/lib/common';
 
 type SendState = { kind: 'idle' } | { kind: 'sending' } | { kind: 'streaming'; streamId: string };
@@ -306,6 +307,18 @@ export default function Chat() {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
   const modelPickerRef = useRef<HTMLDivElement>(null);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const projectPickerRef = useRef<HTMLDivElement>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [sidePanel, setSidePanel] = useState<'menu' | 'browser' | 'terminal'>('menu');
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const [browserUrl, setBrowserUrl] = useState('http://localhost:3000');
+  const [browserInput, setBrowserInput] = useState('http://localhost:3000');
+  const [sidePanelWidth, setSidePanelWidth] = useState(380);
+  const resizingRef = useRef(false);
+  const [recentlyClosed, setRecentlyClosed] = useState<{ title: string; path: string; at: number }[]>(() => {
+    try { const raw = localStorage.getItem('meldova.recentlyClosed'); const v = raw ? JSON.parse(raw) : []; return Array.isArray(v) ? v : []; } catch { return []; }
+  });
   const [mentionIndex, setMentionIndex] = useState(0);
   const attachRef = useRef<HTMLInputElement>(null);
   const [send, setSend] = useState<SendState>({ kind: 'idle' });
@@ -380,6 +393,41 @@ export default function Chat() {
       setActiveProjectPath('');
     }
   }, []);
+
+  const rememberClosedProject = useCallback((name: string, path: string) => {
+    if (!path) return;
+    try {
+      const raw = localStorage.getItem('meldova.recentlyClosed');
+      const list = raw ? JSON.parse(raw) : [];
+      const arr = Array.isArray(list) ? list : [];
+      const next = [{ title: name || path, path, at: Date.now() }, ...arr.filter((x: any) => x?.path !== path)].slice(0, 8);
+      localStorage.setItem('meldova.recentlyClosed', JSON.stringify(next));
+      setRecentlyClosed(next);
+    } catch {}
+  }, []);
+
+  const removeProject = useCallback((id: string) => {
+    try {
+      const raw = localStorage.getItem('meldova.projects');
+      const list = raw ? JSON.parse(raw) : [];
+      const arr = Array.isArray(list) ? list : [];
+      const removed = arr.find((p: any) => p && p.id === id);
+      if (removed) rememberClosedProject(removed.name || removed.path, removed.path);
+      const next = arr.filter((p: any) => p && p.id !== id);
+      localStorage.setItem('meldova.projects', JSON.stringify(next));
+      const activeId = localStorage.getItem('meldova.activeProject') || '';
+      if (activeId === id) localStorage.removeItem('meldova.activeProject');
+      setProjects(next);
+      const nextActiveId = activeId === id ? '' : activeId;
+      const ap = next.find((x: any) => x && x.id === nextActiveId) || null;
+      setActiveProjectName((ap && (ap.name || ap.path)) || '');
+      setActiveProjectPath((ap && ap.path) || '');
+    } catch (err) {
+      setError(toIpcError(err).message);
+    }
+  }, [rememberClosedProject]);
+
+
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('meldova.chat.sidebarOpen') !== '0'; } catch { return true; }
   });
@@ -529,7 +577,7 @@ export default function Chat() {
       } else if (event.type === 'tool_done') {
         setAgentStatus('');
       } else if (event.type === 'finish') {
-        dispatch({ type: 'finish', streamId: event.sessionId, cancelled: event.cancelled, finishReason: event.finishReason });
+        dispatch({ type: 'finish', streamId: event.sessionId, cancelled: event.cancelled, finishReason: event.finishReason, usage: (event as any).usage ?? null });
         if (event.conversationId) setConversationId((prev) => prev || event.conversationId);
         streamRef.current = null;
         setAgentSessionId(null);
@@ -621,6 +669,30 @@ export default function Chat() {
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
   }, [modelPickerOpen]);
+
+  useEffect(() => {
+    if (!projectPickerOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const el = projectPickerRef.current;
+      if (el && !el.contains(e.target as Node)) setProjectPickerOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setProjectPickerOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [projectPickerOpen]);
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const el = actionsRef.current;
+      if (el && !el.contains(e.target as Node)) setActionsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setActionsOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [actionsOpen]);
 
   // Keep the newest message in view without fighting a user who scrolled up.
   useEffect(() => {
@@ -935,15 +1007,77 @@ export default function Chat() {
                 <PlusIcon size={13} />
               </button>
             </div>
-            <select
-              className="mt-2 h-8 w-full rounded-md border bg-transparent px-2 text-[11px] outline-none"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-              value={projects.find((p:any)=>p.path===activeProjectPath)?.id || (projects.find((p:any)=>p.id===localStorage.getItem('meldova.activeProject'))?.id ?? '')}
-              onChange={(e) => selectProject(e.target.value)}
-            >
-              <option value="">No project selected</option>
-              {projects.map((p:any) => <option key={p.id} value={p.id}>{p.name || p.path}</option>)}
-            </select>
+            <div className="relative mt-2" ref={projectPickerRef}>
+              <button
+                type="button"
+                aria-label="Select project"
+                aria-haspopup="listbox"
+                aria-expanded={projectPickerOpen}
+                onClick={() => setProjectPickerOpen((v) => !v)}
+                className="flex h-9 w-full items-center gap-2 rounded-[10px] border px-3 text-left text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ borderColor: 'var(--border)', color: activeProjectPath ? 'var(--text)' : 'var(--text-muted)', background: 'var(--bg-input)' }}
+              >
+                <span className="min-w-0 flex-1 truncate">{activeProjectName || 'No project selected'}</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" style={{ color: 'var(--text-faint)', flexShrink: 0 }} aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+
+              {projectPickerOpen && (
+                <div
+                  className="absolute left-0 top-full z-30 mt-2 w-full overflow-hidden rounded-[12px] border p-1 shadow-lg"
+                  style={{ borderColor: 'var(--border-strong)', background: 'var(--bg-panel)', boxShadow: 'var(--shadow-lg)' }}
+                  role="listbox"
+                  aria-label="Projects"
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!activeProjectPath}
+                    onClick={() => { selectProject(''); setProjectPickerOpen(false); }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ background: !activeProjectPath ? 'color-mix(in srgb, var(--accent-soft) 60%, transparent)' : 'transparent' }}
+                  >
+                    <span className="w-4 shrink-0 text-center" style={{ color: 'var(--accent)' }}>{!activeProjectPath ? '✓' : ''}</span>
+                    <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-muted)' }}>No project selected</span>
+                  </button>
+
+                  {projects.map((p: any) => {
+                    const active = p.path === activeProjectPath;
+                    return (
+                      <div
+                        key={p.id}
+                        className="group flex items-center gap-1 rounded-[8px] px-1 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ background: active ? 'color-mix(in srgb, var(--accent-soft) 60%, transparent)' : 'transparent' }}
+                      >
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => { selectProject(p.id); setProjectPickerOpen(false); }}
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] px-1.5 py-1.5 text-left text-[12px]"
+                        >
+                          <span className="w-4 shrink-0 text-center" style={{ color: 'var(--accent)' }}>{active ? '✓' : ''}</span>
+                          <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text)' }}>{p.name || p.path}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn h-7 w-7 shrink-0 rounded-md opacity-70 hover:opacity-100"
+                          style={{ color: 'var(--text-faint)' }}
+                          title={`Remove ${p.name || 'project'}`}
+                          aria-label={`Remove ${p.name || 'project'}`}
+                          onClick={(e) => { e.stopPropagation(); removeProject(p.id); }}
+                        >
+                          <CloseIcon size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {projects.length === 0 && (
+                    <div className="px-3 py-3 text-[11px]" style={{ color: 'var(--text-faint)' }}>No projects added yet.</div>
+                  )}
+                </div>
+              )}
+            </div>
             {activeProjectPath ? (
               <div className="mt-1.5 flex items-center gap-2 rounded-md px-1.5 py-1" style={{ background: 'var(--bg-input)' }}>
                 <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--accent)' }} />
@@ -1043,7 +1177,45 @@ export default function Chat() {
         </button>
       </div>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex items-center justify-end gap-2 px-4 pt-3">
+            <div className="mr-auto" />
+            {(() => {
+              const selectedModelMeta = models.find((m) => m.id === model) || null;
+              const contextLimit = selectedModelMeta?.capabilities?.contextLength || 128000;
+              const estimated = Math.round(state.messages.reduce((n, m) => n + (m.content?.length || 0), 0) / 4);
+              const used = state.usage.totalTokens > 0 ? state.usage.totalTokens : estimated;
+              const pct = Math.max(0, Math.min(1, contextLimit > 0 ? used / contextLimit : 0));
+              const r = 8;
+              const c = 2 * Math.PI * r;
+              const dash = c * pct;
+              const label = used >= 1000 ? (used / 1000).toFixed(used >= 10000 ? 0 : 1).replace(/.0$/, '') + 'k' : String(used);
+              return (
+                <div className="flex items-center gap-2 text-[12px] font-medium tabular-nums" style={{ color: 'var(--text-muted)' }} title={`Tokens used: ${used.toLocaleString()} / ${contextLimit.toLocaleString()} (${Math.round(pct * 100)}%)`}>
+                  <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" style={{ transform: 'rotate(-90deg)' }}>
+                    <circle cx="11" cy="11" r={r} fill="none" stroke="var(--border-strong)" strokeWidth="2.5" opacity="0.55" />
+                    <circle cx="11" cy="11" r={r} fill="none" stroke={pct > 0.9 ? 'var(--danger)' : pct > 0.75 ? 'var(--warn)' : 'var(--accent)'} strokeWidth="2.5" strokeLinecap="round" strokeDasharray={`${dash} ${c - dash}`} />
+                  </svg>
+                  <span>{label}</span>
+                </div>
+              );
+            })()}
+            <button
+              type="button"
+              aria-label={actionsOpen ? 'Close side panel' : 'Open side panel'}
+              aria-expanded={actionsOpen}
+              onClick={() => { setActionsOpen((v) => !v); setSidePanel('menu'); }}
+              className="icon-btn h-8 w-8 rounded-md"
+              style={{ color: actionsOpen ? 'var(--text)' : 'var(--text-muted)', background: actionsOpen ? 'var(--bg-hover)' : 'transparent' }}
+              title="Panel"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+          </div>
 
         {error && (
           <div
@@ -1061,18 +1233,13 @@ export default function Chat() {
         <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6" role="log" aria-live="polite">
           {state.messages.length === 0 ? (
             <div className="mx-auto flex h-full max-w-[720px] flex-col items-center justify-center py-10 text-center fade-rise">
-              <div
-                className="mb-5 flex h-12 w-12 items-center justify-center rounded-[14px] border"
-                style={{
-                  background: 'var(--bg-panel)',
-                  color: 'var(--text-muted)',
-                  borderColor: 'var(--border)',
-                }}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 3v4M12 17v4M4.2 7.2l2.8 1.6M17 14.8l2.8 1.6M3 12h4M17 12h4M4.2 16.8 7 15.2M17 9.2l2.8-1.6" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
+              <div className="mb-5 flex items-center justify-center">
+                <img
+                  src="/meldova-ascii.png"
+                  alt="Meldova"
+                  className="h-28 w-auto select-none"
+                  draggable={false}
+                />
               </div>
               <h2 className="m-0 text-[28px] font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
                 What do you want to do?
@@ -1671,7 +1838,166 @@ export default function Chat() {
           </div>
         </form>
       </div>
+      {actionsOpen && (
+        <aside
+          ref={actionsRef}
+          className="relative flex min-h-0 shrink-0 flex-col border-l"
+          style={{ width: sidePanelWidth, minWidth: 280, maxWidth: 760, borderColor: 'var(--border)', background: 'color-mix(in srgb, var(--bg-panel) 94%, var(--bg))' }}
+          aria-label="Side panel"
+        >
+          <div
+            className="absolute left-0 top-0 z-20 h-full w-1.5 cursor-col-resize"
+            style={{ transform: 'translateX(-50%)' }}
+            title="Resize panel"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              resizingRef.current = true;
+              const startX = e.clientX;
+              const startW = sidePanelWidth;
+              const onMove = (ev: MouseEvent) => {
+                if (!resizingRef.current) return;
+                const next = Math.min(760, Math.max(280, startW + (startX - ev.clientX)));
+                setSidePanelWidth(next);
+              };
+              const onUp = () => {
+                resizingRef.current = false;
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
+          />
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b" style={{ borderColor: 'var(--border)' }}>
+            <div className="flex min-w-0 items-center gap-2">
+              {sidePanel !== 'menu' && (
+                <button type="button" className="icon-btn h-7 w-7 rounded-md" style={{ color: 'var(--text-muted)' }} onClick={() => setSidePanel('menu')} aria-label="Back" title="Back">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                </button>
+              )}
+              <div className="truncate text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                {sidePanel === 'menu' ? 'New tab' : sidePanel === 'browser' ? 'Browser' : 'Terminal'}
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                className="icon-btn h-7 w-7 rounded-md"
+                style={{ color: 'var(--text-muted)' }}
+                title="Close"
+                aria-label="Close side panel"
+                onClick={() => { setActionsOpen(false); setSidePanel('menu'); }}
+              >
+                <CloseIcon size={13} />
+              </button>
+            </div>
+          </div>
+
+          {sidePanel === 'menu' && (
+            <>
+              <div className="px-3 pt-3">
+                <div className="flex flex-col gap-2">
+                  {[
+                    { label: 'Review', hint: 'CTRL ALT R', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h6"/></svg>, onClick: () => { setError('Review panel is not available in this build yet.'); } },
+                    { label: 'Browser', hint: 'CTRL ALT B', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>, onClick: () => { setSidePanel('browser'); } },
+                    { label: 'Terminal', hint: 'CTRL ALT T', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>, onClick: () => { const p = localStorage.getItem('meldova.activeProject'); let cwd: string | null = null; try { const projects = JSON.parse(localStorage.getItem('meldova.projects') || '[]'); cwd = (Array.isArray(projects) ? projects : []).find((x:any)=>x?.id===p)?.path ?? null; } catch {} void ipc.openNativeTerminal(cwd).catch(() => {}); setActionsOpen(false); } },
+                    { label: 'Open file', hint: 'CTRL ALT P', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>, onClick: () => { void addProjectFromPicker(); } },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={item.onClick}
+                      className="flex w-full items-center justify-between gap-3 rounded-[12px] border px-3 py-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ borderColor: 'var(--border)', background: 'transparent', color: 'var(--text-muted)' }}
+                    >
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="shrink-0" style={{ color: 'var(--text-faint)' }}>{item.icon}</span>
+                        <span className="truncate text-[13px] font-medium" style={{ color: 'var(--text)' }}>{item.label}</span>
+                      </span>
+                      <span className="shrink-0 text-[10px] font-mono tracking-[0.02em]" style={{ color: 'var(--text-faint)' }}>{item.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="px-5 pb-2 pt-6 text-[13px] font-medium" style={{ color: 'var(--text-faint)' }}>Recently closed</div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+                {recentlyClosed.length === 0 ? (
+                  <div className="px-2 py-2 text-[12px]" style={{ color: 'var(--text-faint)' }}>No recently closed projects.</div>
+                ) : recentlyClosed.slice(0, 8).map((item) => (
+                  <button
+                    key={item.path + item.at}
+                    type="button"
+                    onClick={() => {
+                      try {
+                        const raw = localStorage.getItem('meldova.projects');
+                        const existing = raw ? JSON.parse(raw) : [];
+                        const list = Array.isArray(existing) ? existing : [];
+                        const name = item.title || item.path.split(/[/\\]/).filter(Boolean).pop() || 'Project';
+                        const entry = { id: 'proj-' + Date.now() + '-' + Math.random().toString(36).slice(2,8), name, path: item.path, addedAt: new Date().toISOString() };
+                        const next = [entry, ...list.filter((p:any) => p && p.path !== entry.path)];
+                        localStorage.setItem('meldova.projects', JSON.stringify(next));
+                        localStorage.setItem('meldova.activeProject', entry.id);
+                        setProjects(next);
+                        setActiveProjectName(entry.name);
+                        setActiveProjectPath(entry.path);
+                      } catch {}
+                      setActionsOpen(false);
+                      setSidePanel('menu');
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-[10px] px-2 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: 'var(--text-muted)' }}
+                    title={item.path}
+                  >
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="shrink-0" style={{ color: 'var(--text-faint)' }}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+                      </span>
+                      <span className="min-w-0 truncate text-[13px]" style={{ color: 'var(--text)' }}>{item.title}</span>
+                    </span>
+                    <span className="shrink-0 text-[10px] font-mono" style={{ color: 'var(--text-faint)' }}>CTRL SHIFT T</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {sidePanel === 'browser' && (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="px-3 pb-3">
+                <form
+                  onSubmit={(e) => { e.preventDefault(); const v = browserInput.trim(); if (!v) return; const url = /^https?:\/\//i.test(v) ? v : 'https://' + v; setBrowserUrl(url); setBrowserInput(url); }}
+                  className="flex items-center gap-2 rounded-[10px] border px-3 py-2"
+                  style={{ borderColor: 'var(--border)', background: 'var(--bg-input)' }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" style={{ color: 'var(--text-faint)', flexShrink: 0 }} aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg>
+                  <input
+                    value={browserInput}
+                    onChange={(e) => setBrowserInput(e.target.value)}
+                    placeholder="Search or enter a URL"
+                    className="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+                    style={{ color: 'var(--text)' }}
+                  />
+                </form>
+              </div>
+              <div className="min-h-0 flex-1 border-t" style={{ borderColor: 'var(--border)', background: 'white' }}>
+                {browserUrl ? (
+                  <iframe title="Browser" src={browserUrl} className="h-full w-full border-0" sandbox="allow-forms allow-modals allow-popups allow-same-origin allow-scripts" />
+                ) : (
+                  <div className="p-4 text-[12px]" style={{ color: 'var(--text-faint)' }}>Enter a URL to open.</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {sidePanel === 'terminal' && (
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <TerminalPanel />
+            </div>
+          )}
+        </aside>
+      )}
+    </div>
     </section>
   );
 }
-

@@ -31,8 +31,9 @@ function Svg({ size = 18, children, ...rest }: IconProps) {
 
 export const ChatIcon = (p: IconProps) => (
   <Svg {...p}>
-    <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H9l-4 3.5z" />
-    <path d="M8 8.5h8M8 11.5h5" />
+    <path d="m8 7-4.5 5L8 17" />
+    <path d="m16 7 4.5 5-4.5 5" />
+    <path d="m13 6-2 12" />
   </Svg>
 );
 
