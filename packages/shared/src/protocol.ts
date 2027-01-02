@@ -300,6 +300,11 @@ export const AgentStartParams = z.object({
   prompt: z.string().min(1).max(400_000),
   mode: AgentMode.default('ask'),
   apiKey: z.string().max(8192).optional(),
+  attachments: z.array(z.object({
+    name: z.string().max(260),
+    dataUrl: z.string().max(10_000_000),
+    type: z.string().max(100),
+  })).max(6).optional(),
   messages: z.array(z.object({
     role: z.enum(['system', 'user', 'assistant']),
     content: z.string().max(400_000),

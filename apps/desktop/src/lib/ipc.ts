@@ -670,7 +670,7 @@ export async function subscribeAgent(listener: (event: AgentEvent) => void): Pro
   return () => undefined;
 }
 
-export async function agentStart(req: { providerId: string; model?: string | null; conversationId?: string | null; reasoning?: string; projectPath: string; prompt: string; mode?: string }): Promise<any> {
+export async function agentStart(req: { providerId: string; model?: string | null; conversationId?: string | null; reasoning?: string; projectPath: string; prompt: string; mode?: string; attachments?: { name: string; dataUrl: string; type: string }[] }): Promise<any> {
   if (!isTauri()) throw new Error('Agent is available in the desktop app only.');
   return await (tauriInvoke as any)('agent_start', { req });
 }

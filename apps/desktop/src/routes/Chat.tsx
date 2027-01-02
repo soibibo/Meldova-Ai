@@ -18,6 +18,8 @@ import { MarkdownView } from '../components/Markdown';
 import { FileTypeIcon, fileExt } from '../components/FileTypeIcon';
 import { SelectMenu } from '../components/SelectMenu';
 import { TerminalPanel } from '../components/TerminalPanel';
+import { Lottie } from 'lottie-react';
+import chatbotHeaderAnim from '../assets/chatbot_header.json';
 import hljs from 'highlight.js/lib/common';
 
 type SendState = { kind: 'idle' } | { kind: 'sending' } | { kind: 'streaming'; streamId: string };
@@ -1141,14 +1143,15 @@ export default function Chat() {
         return;
       }
       const trimmed = text.trim();
-      if (!trimmed) return;
+      if (!trimmed && attachmentsForMessage.length === 0) return;
+      const displayText = trimmed || 'Please look at the attached image.';
       if (providerId && model) writeModelForProvider(providerId, model);
 
       setError(null);
       setAgentStatus('');
       setSend({ kind: 'sending' });
       const pendingId = `assistant-pending-${Date.now()}`;
-      dispatch({ type: 'send', id: `user-${Date.now()}`, text: trimmed, attachments: attachmentsForMessage });
+      dispatch({ type: 'send', id: `user-${Date.now()}`, text: displayText, attachments: attachmentsForMessage });
       // Create the streaming bubble before chatStart so early stream frames are not dropped.
       dispatch({ type: 'started', streamId: 'pending', assistantId: pendingId });
 
@@ -1175,11 +1178,11 @@ export default function Chat() {
           const context = [
             memoryBlock ? `[Project memory]\n${memoryBlock}` : '',
             history.length > 0 ? `[Conversation so far]\n${history.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n').slice(-12000)}` : '',
-            `[Current request]\n${trimmed}`,
+            `[Current request]\n${displayText}`,
           ].filter(Boolean).join('\n\n');
 
-          lastPromptRef.current = trimmed;
-          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning: effectiveReasoning, projectPath: activeProjectPath, prompt: context, mode: agentMode });
+          lastPromptRef.current = displayText;
+          const r: any = await agentStart({ providerId, model: resolvedModel, conversationId, reasoning: effectiveReasoning, projectPath: activeProjectPath, prompt: context, mode: agentMode, ...(attachmentsForMessage.length > 0 ? { attachments: attachmentsForMessage } : {}) });
           setAgentSessionId(r.sessionId);
           streamRef.current = r.sessionId;
           dispatch({ type: 'bind', streamId: r.sessionId });
@@ -1199,7 +1202,7 @@ export default function Chat() {
       const projectNote = (activeProjectPath && baseMessages.length === 0)
         ? `[Active local project in Meldova: ${activeProjectName || activeProjectPath.split(/[/\\\\]/).filter(Boolean).pop() || 'Project'} | ${activeProjectPath}. You can reference this project. If the user asks to read/inspect/edit/refactor/run project files, tell them to switch to Build or Plan mode. Do not claim you cannot see the project selection.]\n\n`
         : '';
-      const userContent = projectNote ? (projectNote + trimmed) : trimmed;
+      const userContent = projectNote ? (projectNote + displayText) : displayText;
 
       const request: ChatStartRequest = {
         providerId,
@@ -1321,14 +1324,17 @@ export default function Chat() {
     const resolvedModel = (model || '').trim() || providerDefaultModel || null;
     const caps = (providerId && resolvedModel) ? readModelCaps(providerId, resolvedModel) : { vision: true, reasoning: true };
     const imageAttachments = attachments.filter((a) => (a.kind ?? 'image') === 'image');
-    const useAttachments = caps.vision ? imageAttachments : [];
     if (!caps.vision && imageAttachments.length > 0) {
-      setError('Image is disabled for this model. Enable Vision for this model in Providers.');
+      setError('Image is disabled for this model. Enable Vision for this model in Providers (or switch model).');
+      return;
     }
+    const useAttachments = caps.vision ? imageAttachments : [];
     const extraBlocks = attachments
       .filter((a) => a.kind === 'file' || a.kind === 'folder')
-      .map((a) => (a.kind === 'folder' ? `[Attached folder: ${a.path || a.name}]` : `[Attached file: ${a.name}]\n${a.content || ''}`));
-    const finalText = [trimmedBase, ...extraBlocks].filter(Boolean).join('\n\n');
+      .map((a) => (a.kind === 'folder' ? `[Attached folder: ${a.path || a.name}]` : `[Attached file: ${a.name}]
+${a.content || ''}`));
+    const finalText = [trimmedBase, ...extraBlocks].filter(Boolean).join('\n\n') || (useAttachments.length > 0 ? 'Please look at the attached image.' : '');
+    if (!finalText && useAttachments.length === 0) return;
     const atts = useAttachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl, type: a.type }));
     setDraft('');
     setAttachments([]);
@@ -1968,7 +1974,7 @@ export default function Chat() {
                           ) : (
                             message.streaming && !(message.reasoning && message.reasoning.trim()) ? (
                               <div className="flex items-center gap-2 py-1 text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                                <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" style={{ color: 'var(--accent)' }} />
+                                <Lottie src={chatbotHeaderAnim} loop autoplay style={{ width: 22, height: 22, flexShrink: 0 }} />
                                 <span>{message.activities?.some(a=>a.status==='running') ? 'Working...' : 'Thinking...'}</span>
                               </div>
                             ) : null
@@ -1976,11 +1982,9 @@ export default function Chat() {
                         </div>
 
                         {message.streaming && message.content && (
-                          <span
-                            aria-hidden="true"
-                            className="mt-2 inline-block h-3.5 w-1.5 animate-pulse rounded-[2px]"
-                            style={{ background: 'var(--accent)' }}
-                          />
+                          <span className="mt-2 inline-flex" aria-hidden="true">
+                            <Lottie src={chatbotHeaderAnim} loop autoplay style={{ width: 22, height: 22 }} />
+                          </span>
                         )}
                         {message.cancelled && (
                           <div className="mt-2 text-[11px]" style={{ color: 'var(--text-faint)' }}>Stopped</div>

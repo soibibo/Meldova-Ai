@@ -6,7 +6,7 @@
  * dropped from this component's state immediately; the row only ever learns
  * *whether* a key exists.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PROVIDER_PRESETS,
   ProviderUpsert,
@@ -482,6 +482,8 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [freeOnly, setFreeOnly] = useState(false);
+  const freeOnlyRef = useRef(false);
+  const allFetchedRef = useRef<{ id: string; label: string; reasoning: boolean; image: boolean }[]>([]);
 
   const syncPrimary = (list: { id: string; label: string; reasoning: boolean; image: boolean }[]) => {
     const first = list[0]?.id ?? '';
@@ -491,6 +493,12 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
       set('vision', list[0]!.image);
     }
   };
+
+  const isFreeModel = (m: { id: string; label: string }) => /(^|[/:._-])free([/:._-]|$)/i.test(m.id) || /(^|[\s(._-])free([\s)._:-]|$)/i.test(m.label);
+
+  const applyModelFilter = useCallback((source: { id: string; label: string; reasoning: boolean; image: boolean }[], onlyFree: boolean) => {
+    return onlyFree ? source.filter(isFreeModel) : source;
+  }, []);
 
   const upsertModelRow = (id: string, label?: string | null) => {
     const clean = id.trim();
@@ -522,11 +530,12 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
         const caps = readModelCaps(previewId, m.id);
         return { id: m.id, label: (m.label || m.id), reasoning: caps.reasoning, image: caps.vision };
       });
-      const filtered = freeOnly ? mapped.filter((m) => /free/i.test(m.id) || /free/i.test(m.label)) : mapped;
+      allFetchedRef.current = mapped;
       setModels((prev) => {
         const fetchedIds = new Set(mapped.map((m) => m.id));
         const manual = prev.filter((m) => !fetchedIds.has(m.id));
-        const next = [...manual, ...(filtered.length > 0 ? filtered : mapped)];
+        const visibleFetched = applyModelFilter(mapped, freeOnlyRef.current);
+        const next = [...manual, ...visibleFetched];
         if (autoPick && !draft.defaultModel?.trim() && next[0]?.id) {
           setTimeout(() => syncPrimary(next), 0);
         }
@@ -538,7 +547,7 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
       setModelsLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.kind, draft.baseUrl, draft.key, previewId, draft.defaultModel, freeOnly]);
+  }, [draft.kind, draft.baseUrl, draft.key, previewId, draft.defaultModel, applyModelFilter]);
 
   useEffect(() => {
     const baseUrl = draft.baseUrl?.trim() || '';
@@ -548,6 +557,17 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
     const timer = window.setTimeout(() => { void fetchModels(true); }, 500);
     return () => window.clearTimeout(timer);
   }, [draft.kind, draft.baseUrl, draft.key, noKeyNeeded, draft.mode, fetchModels]);
+
+  // Filter locally when toggling Free only (no refetch).
+  useEffect(() => {
+    const fetched = allFetchedRef.current;
+    if (fetched.length === 0) return;
+    setModels((prev) => {
+      const fetchedIds = new Set(fetched.map((m) => m.id));
+      const manual = prev.filter((m) => !fetchedIds.has(m.id));
+      return [...manual, ...applyModelFilter(fetched, freeOnly)];
+    });
+  }, [freeOnly, applyModelFilter]);
 
   const setRow = (id: string, patch: Partial<{ label: string; reasoning: boolean; image: boolean }>) => {
     setModels((prev) => {
@@ -672,7 +692,9 @@ function ProviderForm({ draft, setDraft, takenIds, busy, isNew, onSave, onCancel
           </div>
           {models.length === 0 ? (
             <div className="px-3 py-6 text-center text-[12px]" style={{ color: 'var(--text-faint)' }}>
-              No models yet. Click <span style={{ color: 'var(--text-muted)' }}>Fetch models</span> to load from API.
+              {freeOnly && allFetchedRef.current.length > 0
+                ? 'No free models found for this provider.'
+                : <>No models yet. Click <span style={{ color: 'var(--text-muted)' }}>Fetch models</span> to load from API.</>}
             </div>
           ) : models.map((m, idx) => {
             const primary = (draft.defaultModel ?? '').trim() === m.id || (!draft.defaultModel && idx === 0);

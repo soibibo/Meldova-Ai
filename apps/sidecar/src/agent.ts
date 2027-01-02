@@ -73,9 +73,16 @@ export class AgentRunner {
     const mode = params.mode ?? 'ask';
     const system = this.#systemPrompt(params.projectPath, mode);
     const prior = (params.messages ?? []).filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string');
+    const attachments = Array.isArray((params as any).attachments)
+      ? ((params as any).attachments as { name: string; dataUrl: string; type: string }[]).filter((a) => a && typeof a.dataUrl === 'string' && a.dataUrl.startsWith('data:image/')).slice(0, 6)
+      : [];
     const messages: ChatMessage[] = [
       ...prior,
-      { role: 'user', content: system + "\n\nUser request:\n" + params.prompt },
+      {
+        role: 'user',
+        content: system + "\n\nUser request:\n" + params.prompt,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      },
     ];
 
     const phaseForTool = (name: string): 'inspect' | 'edit' | 'verify' | 'tool' => {

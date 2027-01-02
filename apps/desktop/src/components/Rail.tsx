@@ -2,7 +2,6 @@ import { memo } from 'react';
 import { RAIL_GROUPS, ROUTES, type RouteId } from '../app/routes';
 import { routeHref } from '../app/router';
 import { cn } from '../lib/cn';
-import { AsciiLogo } from './AsciiLogo';
 
 interface RailProps {
   active: RouteId;
@@ -25,10 +24,6 @@ export const Rail = memo(function Rail({ active, onNavigate }: RailProps) {
         borderColor: 'var(--border)',
       }}
     >
-      <div className="mb-4 mt-1">
-        <AsciiLogo size={30} />
-      </div>
-
 
       <div className="flex w-full flex-1 flex-col gap-1">
         {RAIL_GROUPS.map((group, groupIndex) => (

@@ -38,6 +38,83 @@ impl Default for PtyManager {
     }
 }
 
+fn find_git_bash() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+
+        // Common Git for Windows locations.
+        let mut bases: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            bases.push(std::path::PathBuf::from(&pf).join("Git"));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            bases.push(std::path::PathBuf::from(&pf86).join("Git"));
+        }
+        if let Some(local) = std::env::var_os("LocalAppData") {
+            bases.push(
+                std::path::PathBuf::from(&local)
+                    .join("Programs")
+                    .join("Git"),
+            );
+        }
+        for base in &bases {
+            candidates.push(base.join("bin").join("bash.exe"));
+            candidates.push(base.join("usr").join("bin").join("bash.exe"));
+        }
+
+        // Derive from git.exe location (e.g. ...\Git\cmd\git.exe).
+        if let Ok(out) = std::process::Command::new("where.exe")
+            .arg("git")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let p = std::path::PathBuf::from(line);
+                    if let Some(git_dir) = p.parent().and_then(|p| p.parent()) {
+                        candidates.push(git_dir.join("bin").join("bash.exe"));
+                        candidates.push(git_dir.join("usr").join("bin").join("bash.exe"));
+                    }
+                }
+            }
+        }
+
+        // PATH bash.exe, but skip the WSL launcher.
+        if let Ok(out) = std::process::Command::new("where.exe")
+            .arg("bash.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.contains("\\windows\\system32\\bash.exe") {
+                        continue;
+                    }
+                    candidates.push(std::path::PathBuf::from(line));
+                }
+            }
+        }
+
+        for c in candidates {
+            if c.is_file() {
+                return Some(c.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 impl PtyManager {
     pub fn new() -> Self {
         Self {
@@ -65,8 +142,27 @@ impl PtyManager {
             })
             .map_err(|e| AppError::Internal(format!("pty open failed: {e}")))?;
 
-        let mut cmd = CommandBuilder::new("powershell.exe");
-        cmd.arg("-NoLogo");
+        let mut cmd = if let Some(bash) = find_git_bash() {
+            // Git Bash: authentic colors (prompt, ls, git) via login shell profile.
+            let mut c = CommandBuilder::new(&bash);
+            c.arg("--login");
+            c.arg("-i");
+            c.env("CHERE_INVOKING", "1"); // keep cwd instead of jumping to HOME
+            c.env("TERM", "xterm-256color");
+            c.env("COLORTERM", "truecolor");
+            c.env("FORCE_COLOR", "1");
+            c
+        } else {
+            // PowerShell fallback with PSReadLine syntax colors + colored prompt.
+            let mut c = CommandBuilder::new("powershell.exe");
+            c.arg("-NoLogo");
+            c.arg("-NoExit");
+            c.arg("-Command");
+            c.arg(r#"try{Import-Module PSReadLine -EA SilentlyContinue;$e=[char]27;Set-PSReadLineOption -Colors @{Command=$e+'[94m';Parameter=$e+'[33m';String=$e+'[32m';Number=$e+'[96m';Type=$e+'[36m';Variable=$e+'[95m';Operator=$e+'[37m';Member=$e+'[93m';Comment=$e+'[90m';Keyword=$e+'[95m';Error=$e+'[91m';InlinePrediction=$e+'[90m';Selection=$e+'[7m'} -EA SilentlyContinue;try{$PSStyle.OutputRendering='Ansi';$PSStyle.FileInfo.Directory=$e+'[1;94m';$PSStyle.FileInfo.Executable=$e+'[1;32m';$PSStyle.FileInfo.SymbolicLink=$e+'[1;36m';$PSStyle.FileInfo.Extension['.ps1']=$e+'[33m';$PSStyle.FileInfo.Extension['.js']=$e+'[33m';$PSStyle.FileInfo.Extension['.ts']=$e+'[36m';$PSStyle.FileInfo.Extension['.json']=$e+'[33m'}catch{};function prompt{$p=$executionContext.SessionState.Path.CurrentLocation;"$($e)[36mPS $($e)[32m$($p)$($e)[0m$('>'*($nestedPromptLevel+1)) "}}catch{}"#);
+            c.env("TERM", "xterm-256color");
+            c.env("COLORTERM", "truecolor");
+            c
+        };
         if let Some(dir) = cwd.filter(|s| !s.trim().is_empty()) {
             cmd.cwd(dir);
         }
